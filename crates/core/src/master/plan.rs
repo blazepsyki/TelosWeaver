@@ -22,6 +22,7 @@ use telos_schema::{
 
 use super::output::{master_prompt, parse_master_output};
 use crate::{
+    artifact::ArtifactStore,
     execution::{HostExecutor, assistant_text, new_id},
     persistence::{StateWrite, Store, WriteBatch},
     policy::{Caller, ConfigPolicy, TrustedLookup, validate_phase1},
@@ -62,6 +63,20 @@ pub struct PlanDeps {
     pub policy: Arc<ConfigPolicy>,
     /// 없으면 `request_validation`을 `check_unsupported`로 거부합니다.
     pub validator: Option<Arc<dyn Validator>>,
+    /// Worker 보고(`task-report`)를 읽어 마스터 입력에 넣습니다. 없으면 보고를 넣지 않습니다.
+    pub artifacts: Option<Arc<dyn ArtifactStore>>,
+}
+
+/// 마스터 입력에 넣는 Worker 보고의 크기 상한입니다(§4.1, E2E-02).
+const REPORT_SUMMARY_CHARS: usize = 2000;
+const REPORT_ITEM_CHARS: usize = 500;
+const REPORT_ITEMS: usize = 10;
+
+fn clip(text: &str, max: usize) -> String {
+    match text.char_indices().nth(max) {
+        Some((cut, _)) => format!("{}…", &text[..cut]),
+        None => text.to_owned(),
+    }
 }
 
 pub struct PlanController {
@@ -71,6 +86,7 @@ pub struct PlanController {
     host: HostExecutor,
     policy: Arc<ConfigPolicy>,
     validator: Option<Arc<dyn Validator>>,
+    artifacts: Option<Arc<dyn ArtifactStore>>,
     settings: PlanSettings,
 }
 
@@ -167,6 +183,7 @@ impl PlanController {
             host: deps.host,
             policy: deps.policy,
             validator: deps.validator,
+            artifacts: deps.artifacts,
             settings,
         }
     }
@@ -236,22 +253,29 @@ impl PlanController {
                 .map_err(store_error)?
                 .pop()
                 .map(|r| json!({"runId": r.run_id, "runStatus": r.status}));
-            let outputs: Vec<Value> = self
+            let versions: Vec<_> = self
                 .store
                 .task_artifacts(&t.spec.id)
                 .map_err(store_error)?
                 .into_iter()
                 .filter(|v| v.task_revision == t.spec.revision)
+                .collect();
+            let outputs: Vec<Value> = versions
+                .iter()
                 .map(|v| json!({"name": v.output_name, "artifactId": v.artifact_id, "versionId": v.version_id}))
                 .collect();
-            tasks.push(json!({
+            let mut entry = json!({
                 "id": t.spec.id,
                 "revision": t.spec.revision,
                 "status": t.status,
                 "objective": t.spec.objective,
                 "run": run,
                 "outputs": outputs,
-            }));
+            });
+            if let Some(report) = self.worker_report(&versions) {
+                entry["workerReport"] = report;
+            }
+            tasks.push(entry);
         }
         // 마스터가 답할 Provider 승인 요청과 사용자가 아직 답하지 않은 질문입니다 (§4.3, §17).
         let approvals: Vec<Value> = self
@@ -281,6 +305,43 @@ impl PlanController {
             "tasks": tasks,
             "pendingApprovals": approvals,
             "openQuestions": questions,
+        }))
+    }
+
+    /// 이 Revision의 마지막 `task-report`에서 요약과 미해결 항목을 꺼냅니다(§4.1, E2E-02). 길이를 자르고,
+    /// 프롬프트는 이것을 Worker가 보고한 자료로 표시합니다(SAFE-09).
+    fn worker_report(&self, versions: &[telos_schema::ArtifactVersion]) -> Option<Value> {
+        let artifacts = self.artifacts.as_ref()?;
+        let report = versions
+            .iter()
+            .rfind(|v| v.output_name == crate::mcp::REPORT_OUTPUT_NAME)?;
+        let bytes = artifacts
+            .read(
+                &telos_schema::ArtifactVersionRef {
+                    artifact_id: report.artifact_id.clone(),
+                    version_id: report.version_id.clone(),
+                },
+                0,
+                64 * 1024,
+            )
+            .ok()?;
+        let body: Value = serde_json::from_slice(&bytes).ok()?;
+        let summary = body.get("summary").and_then(Value::as_str).unwrap_or("");
+        let unresolved: Vec<String> = body
+            .get("unresolved")
+            .and_then(Value::as_array)
+            .map(|items| {
+                items
+                    .iter()
+                    .filter_map(Value::as_str)
+                    .take(REPORT_ITEMS)
+                    .map(|item| clip(item, REPORT_ITEM_CHARS))
+                    .collect()
+            })
+            .unwrap_or_default();
+        Some(json!({
+            "summary": clip(summary, REPORT_SUMMARY_CHARS),
+            "unresolved": unresolved,
         }))
     }
 

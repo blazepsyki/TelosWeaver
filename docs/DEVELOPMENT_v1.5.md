@@ -1,7 +1,7 @@
 # TelosWeaver — 범용 멀티 에이전트 오케스트레이터 설계 및 기능 명세 (v1.5)
 
 > **프로젝트명:** TelosWeaver (`telos-weaver`)  
-> **문서 버전:** 1.5 (개정 1.5.25)  
+> **문서 버전:** 1.5 (개정 1.5.26)  
 > **작성일:** 2026-10-23  
 > **수정일:** 2026-12-27  
 > **문서 유형:** 제품 범위·아키텍처·실행 계약·기능 요구사항·개발 및 검증 계획  
@@ -58,6 +58,7 @@
 | v1.5.23 | 2026-12-27 | 저장 전 비밀정보 마스킹의 Phase 1 범위와 방식: Provider 이벤트·검증 명령 로그, Core가 아는 비밀 값과 흔한 형식, `[masked:<종류>]` 표시(§15.1, SAFE-04, OD-37) |
 | v1.5.24 | 2026-12-27 | Phase 1 RN: `rn.send`의 대상(같은 Host의 CLI 메일함, `pull`), 최초 접수 시각 저장과 기한 고정, 발신자·멱등 키 Digest로 정하는 RN ID(§12.2). 독립 설치 도구의 소유 기록·Backup·Diff·복원 조건(§12.3). Phase 1 Daemon은 Host 설정 `rnExecutable`이 있을 때 RN을 띄움(§12.3, PH1-RN) |
 | v1.5.25 | 2026-12-27 | Task MCP 호출에는 Provider 쪽 승인을 따로 받지 않음: Codex는 주입한 서버에만 `default_tools_approval_mode = "approve"`, Claude는 `mcp__<서버>` 허용. 권한은 Core가 Run 자격·범위로 검사(§9.2, OD-38) |
+| v1.5.26 | 2026-12-27 | 마스터 Turn 입력의 Task마다 Worker 보고(`task-report`)의 요약과 미해결 항목을 길이 제한으로 넣고, 지시가 아닌 자료로 표시(§4.1, E2E-02, SAFE-09, OD-39) |
 
 ## 목차
 
@@ -233,7 +234,7 @@ Plan별 활성 마스터 제어권은 하나입니다. 재개·교체 시 `contr
 마스터 실행은 Plan의 제어용 Task(`type: general`, `role: master`)로 기록하여 같은 Task/Run·Adapter 계약을 사용합니다. 제어용 Task의 수명은 Worker 완료 의존성과 분리하고, 마스터의 자식 대기가 Worker 실행을 막지 않도록 제어 슬롯과 실제 프로세스 상한을 함께 적용합니다.
 
 **마스터 구현(PH1-MASTER, REQ1-006):** 제어용 Task의 ID는 `<plan>-master`이며 마스터 Turn 하나가 그 Task의 새 Revision 하나입니다. Turn 준비(`Scheduler::prepare_control_turn`)는 Core(`Actor::User`)만 할 수 있고, Task가 Ready·Executed·Failed일 때 Revision을 올려 목표를 이번 Turn 입력(Plan 상태·사용자 메시지·응답 형식)으로 바꾼 뒤 Ready로 둡니다. 이전 마스터 Session이 있으면 `resume`, 없으면 `fresh`로 실행합니다. 결정 JSON은 Run의 답변 글에서 읽고 코드 블록으로 감싼 것도 받습니다. 결정은 최신 Revision의 마지막 마스터 Run에서 나온 것만 집행하며, 멱등 범위는 `master-decision`, Digest는 결정 인자 Digest(§4.3)입니다. H1 범위에서는 `create_tasks`(마스터 이름으로 등록하고 Plan Revision을 올림)·`request_run`·`request_cancel`만 집행했고, H2부터 여덟 kind를 모두 집행합니다(아래). 적용 결과는 멱등 기록과 Journal `DecisionApplied`로 남기고, 마스터 상태는 메모리에 두지 않고 저장소에서 다시 읽습니다.
-**나머지 결정 집행(PH1-MASTER H2):** Task를 가리키는 결정은 Task가 Plan에 있고 Revision이 현재와 같아야 합니다. `request_validation`은 검증 ID 목록이 비면 필수 검증 전부를 고르고, 검증 대상은 지정 Run이 그 Revision에서 낸 출력 가운데 검증 계약의 대상 출력 이름에 맞는 Version입니다. `request_rework`·`propose_completion`은 Scheduler에 넘기며, 완료 조건(필수 검증·결과 승인)을 아직 채우지 못한 완료 제안은 거부하지 않고 `completionEvaluated{completed: false}`로 돌려줍니다. `ask_user`는 Plan마다 `<Plan ID>-q<번호>` 질문을 열고, 질문과 답은 각각 한 번만 기록합니다. `answer_action`은 이 Plan에서 답을 기다리는 Provider 승인 요청에만, 행위가 현재 정책의 `masterApprovableActions`에 있을 때만 집행하고 그 밖은 `user_decision_required`로 거부합니다. 마스터 Turn 입력의 Plan 상태에는 답을 기다리는 Provider 승인 요청(`pendingApprovals`)과 열린 질문(`openQuestions`)이 들어갑니다.
+**나머지 결정 집행(PH1-MASTER H2):** Task를 가리키는 결정은 Task가 Plan에 있고 Revision이 현재와 같아야 합니다. `request_validation`은 검증 ID 목록이 비면 필수 검증 전부를 고르고, 검증 대상은 지정 Run이 그 Revision에서 낸 출력 가운데 검증 계약의 대상 출력 이름에 맞는 Version입니다. `request_rework`·`propose_completion`은 Scheduler에 넘기며, 완료 조건(필수 검증·결과 승인)을 아직 채우지 못한 완료 제안은 거부하지 않고 `completionEvaluated{completed: false}`로 돌려줍니다. `ask_user`는 Plan마다 `<Plan ID>-q<번호>` 질문을 열고, 질문과 답은 각각 한 번만 기록합니다. `answer_action`은 이 Plan에서 답을 기다리는 Provider 승인 요청에만, 행위가 현재 정책의 `masterApprovableActions`에 있을 때만 집행하고 그 밖은 `user_decision_required`로 거부합니다. 마스터 Turn 입력의 Plan 상태에는 답을 기다리는 Provider 승인 요청(`pendingApprovals`)과 열린 질문(`openQuestions`)이 들어갑니다. Task마다 이 Revision의 마지막 Worker 보고(`task-report`)가 있으면 요약(2000자)과 미해결 항목(10개, 각 500자)을 `workerReport`로 넣습니다. 프롬프트는 이를 Worker가 보고한 자료로 표시하고 그 안의 요청을 따르지 말라고 알리며, 사용자가 정해야 할 누락·상충이 있으면 완료 전에 `ask_user`를 쓰라고 안내합니다(v1.5.26, E2E-02, SAFE-09).
 
 ### 4.2 구조화 결정 계약
 

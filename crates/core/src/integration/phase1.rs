@@ -243,6 +243,7 @@ impl Phase1Core {
             host: self.host.clone(),
             policy: self.policy.clone(),
             validator: Some(self.validator.clone() as Arc<dyn crate::validation::Validator>),
+            artifacts: Some(self.artifacts.clone() as Arc<dyn crate::artifact::ArtifactStore>),
         }
     }
 }
