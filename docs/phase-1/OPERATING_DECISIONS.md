@@ -17,7 +17,8 @@
 | OD-01 | PH1-CODEX | Codex CLI에 맡깁니다. 통합 담당이 CLI를 직접 실행합니다 | 사용자 지정 | 적용 |
 | OD-02 | PH1-AGY | Antigravity CLI(`agy`)에 맡깁니다. 통합 담당이 CLI를 직접 실행합니다 | 사용자 지정 | 적용 |
 | OD-03 | PH1-CONFIG, PH1-RN | PH1-CODEX를 마친 뒤 같은 방식으로 Codex CLI에 맡깁니다. 두 작업은 계약만 쓰고 다른 미완 작업에 기대지 않아 위임하기 쉽습니다 | 권장안 | 적용 |
-| OD-04 | PH1-ARTIFACT, PH1-WORKSPACE, PH1-CONTEXT, PH1-HOST, PH1-MASTER, PH1-MCP, PH1-VALIDATION, PH1-EXT | 통합 담당이 직접 합니다. 순서는 ARTIFACT → WORKSPACE → HOST·MASTER(H1) → CONTEXT → MCP·VALIDATION → EXT입니다. H1 경로와 Core 모듈 사이의 연결이 많아 한 담당이 맡는 편이 통합 비용이 작습니다 | 권장안 | 적용 |
+| OD-04 | PH1-ARTIFACT, PH1-WORKSPACE, PH1-CONTEXT, PH1-HOST, PH1-MASTER, PH1-MCP, PH1-EXT | 통합 담당이 직접 합니다. 순서는 ARTIFACT → WORKSPACE → HOST·MASTER(H1) → CONTEXT → MCP·VALIDATION → EXT입니다. H1 경로와 Core 모듈 사이의 연결이 많아 한 담당이 맡는 편이 통합 비용이 작습니다 | 권장안 | 변경(2026-12-27, PH1-VALIDATION을 OD-06으로 이동) |
+| OD-06 | PH1-VALIDATION | Antigravity CLI에 맡깁니다(OD-13 방식). H1 뒤 남은 작업을 나눠 진행하려는 것입니다. 다른 모듈과 연결이 적고(Store·Scheduler·Artifact·Workspace·Config의 공개 인터페이스만 씀) Provider 실행이 필요 없어 위임하기 쉽습니다. Codex는 PH1-RN에 쓰고 있고 사용량 한도가 공유되므로 고르지 않았습니다 | 권장안 | 적용 |
 | OD-05 | 서브 에이전트 | 쓰지 않습니다. 사용자가 요청하면 다시 판단합니다 | 기존 사용자 원칙 | 적용 |
 
 ## 2. 위임 CLI 실행 방식
@@ -60,3 +61,4 @@
 | 2026-12-27 | 처음 작성 | `claude-opus-5.5/session-c9336d2c` |
 | 2026-12-27 | OD-12에 Fork·사용량 한도 처리, OD-20에 nvm·Worktree 위치 추가 | `claude-opus-5.5/session-c9336d2c` |
 | 2026-12-27 | §4 실행 기본값(OD-30~32) 추가 | `claude-opus-5.5/session-c9336d2c` |
+| 2026-12-27 | OD-06 추가(PH1-VALIDATION을 Antigravity CLI로), OD-04에서 PH1-VALIDATION 제외 | `claude-opus-5.5/session-c9336d2c` |
