@@ -1,7 +1,7 @@
 const { test } = require("node:test");
 const assert = require("node:assert/strict");
 const { CoreClient } = require("../dist/client");
-const { RunFeed } = require("../dist/runFeed");
+const { RunFeed, formatRunEvent } = require("../dist/runFeed");
 const { server, reply, notify, health } = require("./helpers.cjs");
 const event = (sequence) => ({
   runId: "run-fixture",
@@ -138,7 +138,7 @@ test("unknown event schemas and kinds are not displayed as ordinary output", asy
   }
 });
 
-const frame = (value) => JSON.stringify({ protocolVersion: "0.2", ...value }) + "\n";
+const frame = (value) => JSON.stringify({ protocolVersion: "1.0", ...value }) + "\n";
 const waitForClosed = async (client) => {
   const deadline = Date.now() + 2000;
   while (client.listenerCount("notification") > 0) {
@@ -279,4 +279,23 @@ test("two pending subscriptions route interleaved replay and closure independent
   await waitForClosed(client);
   assert.deepEqual(events, [Array.from({ length: 80 }, (_, i) => i + 1), [1]]);
   assert.equal(client.listenerCount("notification"), 0);
+});
+
+test("formatRunEvent renders text, tool, and error details concisely", () => {
+  assert.equal(
+    formatRunEvent({
+      ...event(3),
+      kind: "tool_started",
+      payload: { toolName: "read_file", status: "running" },
+    }),
+    "[Run run-fixture] #3 tool_started: tool=read_file status=running",
+  );
+  assert.equal(
+    formatRunEvent({
+      ...event(4),
+      kind: "error",
+      payload: { code: "timeout", message: "limit reached" },
+    }),
+    "[Run run-fixture] #4 error: code=timeout limit reached",
+  );
 });

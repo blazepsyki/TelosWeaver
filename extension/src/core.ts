@@ -1,4 +1,4 @@
-// Explicit Core startup and detached lifetime (Spec §3.3, §17; PH0-EXT).
+// Explicit Core startup and detached lifetime (Spec §3.3, §17; PH1-EXT, OPS-01).
 import { EventEmitter } from "node:events";
 import { execFile, spawn } from "node:child_process";
 import { open, realpath, stat } from "node:fs/promises";
@@ -21,6 +21,8 @@ export interface CoreOptions {
   hostId?: string;
   env?: NodeJS.ProcessEnv;
   timeoutMs?: number;
+  /** Phase 1 Daemon은 시작 시 세 Provider CLI를 탐지합니다(보통 약 5초, 기본 60초 허용). */
+  startupTimeoutMs?: number;
 }
 export interface ConnectionState {
   phase: "disconnected" | "connecting" | "connected" | "error";
@@ -82,7 +84,8 @@ export class CoreConnection extends EventEmitter {
           () => generation === this.generation,
         );
         this.emit("started", pid);
-        const deadline = Date.now() + 8000;
+        // Phase 1 Daemon discovers real provider CLIs at startup (~5s; allow up to 60s, OD-33).
+        const deadline = Date.now() + (options.startupTimeoutMs ?? 60_000);
         while (true) {
           if (generation !== this.generation) return;
           try {

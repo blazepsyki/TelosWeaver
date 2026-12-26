@@ -15,13 +15,17 @@ const { spawn } = require("node:child_process");
   const base = await fs.mkdtemp(path.join(os.tmpdir(), "telos-ext-host-"));
   const project = path.join(base, "project");
   const state = path.join(base, "state");
+  const config = path.join(base, "config");
   await fs.mkdir(project);
   await fs.mkdir(state);
+  await fs.mkdir(config);
   const env = {
     ...process.env,
     TELOS_HOST_RESULTS: path.join(base, "result.json"),
     LOCALAPPDATA: state,
+    APPDATA: config,
     XDG_STATE_HOME: state,
+    XDG_CONFIG_HOME: config,
     XDG_RUNTIME_DIR: state,
   };
   delete env.ELECTRON_RUN_AS_NODE;
@@ -57,7 +61,7 @@ const { spawn } = require("node:child_process");
     const timer = setTimeout(() => {
       child.kill();
       reject(new Error(`Extension Host timeout; artifact ${base}`));
-    }, 90000);
+    }, 120000);
     child.once("error", (error) => {
       clearTimeout(timer);
       reject(error);

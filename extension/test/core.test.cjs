@@ -60,6 +60,30 @@ test("identity failure does not try to launch another Core", async (t) => {
   );
   assert.equal(connection.state.phase, "error");
 });
+test("non-client connection scope rejects without launching Core", async (t) => {
+  const env = await environment();
+  t.after(env.close);
+  const fixture = await server(
+    (r, s) =>
+      reply(s, r, {
+        ...hello,
+        scope: { kind: "task-mcp", runId: "run-scoped" },
+      }),
+    env.location.endpoint,
+  );
+  t.after(fixture.close);
+  const connection = new CoreConnection();
+  t.after(() => connection.disconnect());
+  await assert.rejects(
+    connection.connect(
+      env.root,
+      { executable: "invalid-should-not-run", env: env.env },
+      true,
+    ),
+    (e) => e.code === "scope",
+  );
+  assert.equal(connection.state.phase, "error");
+});
 test("reconnection rereads rotated credentials and never restarts the daemon", async (t) => {
   const env = await environment();
   t.after(env.close);

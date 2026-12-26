@@ -41,6 +41,30 @@ await writeFile(
   join(outDir, "eventKinds.ts"),
   `// Generated from ProviderEvent.schema.json. Do not edit.\nexport const eventKinds = ${JSON.stringify(eventKinds)} as const;\n`,
 );
+
+const journalSchema = JSON.parse(
+  await readFile(join(schemasDir, "JournalEntry.schema.json"), "utf8"),
+);
+const journalKindDef = journalSchema.$defs?.JournalKind;
+const journalKinds = [];
+if (Array.isArray(journalKindDef?.enum)) {
+  journalKinds.push(...journalKindDef.enum);
+} else if (Array.isArray(journalKindDef?.oneOf)) {
+  for (const branch of journalKindDef.oneOf) {
+    if (typeof branch?.const === "string") journalKinds.push(branch.const);
+    else if (Array.isArray(branch?.enum)) journalKinds.push(...branch.enum);
+  }
+}
+if (
+  journalKinds.length === 0 ||
+  !journalKinds.every((kind) => typeof kind === "string")
+) {
+  throw new Error("JournalKind schema enum is missing");
+}
+await writeFile(
+  join(outDir, "journalKinds.ts"),
+  `// Generated from JournalEntry.schema.json. Do not edit.\nexport const journalKinds = ${JSON.stringify(journalKinds)} as const;\n`,
+);
 console.log(
-  `generated ${names.length} contract files and event kinds: ${names.join(", ")}`,
+  `generated ${names.length} contract files, event kinds, and journal kinds: ${names.join(", ")}`,
 );
