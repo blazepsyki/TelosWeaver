@@ -128,6 +128,30 @@ struct Live {
 
 /// 실제 Local API 서버·Task MCP와 함께 Core를 열고 Plan 하나를 저장합니다.
 async fn start(name: &str, extra: &str) -> Live {
+    let live = open(name, extra).await;
+    live.core
+        .store
+        .apply(WriteBatch::new(vec![StateWrite::Plan {
+            plan: Plan {
+                id: PLAN_ID.into(),
+                project_id: fixtures::PROJECT_ID.into(),
+                revision: 1,
+                goal: "report through Task MCP".into(),
+                constraints: vec![],
+                status: PlanStatus::Active,
+                controller_epoch: 1,
+                master_task_id: format!("{PLAN_ID}-master"),
+                created_at: support::AT.into(),
+                updated_at: support::AT.into(),
+            },
+            expected_version: None,
+        }]))
+        .unwrap();
+    live
+}
+
+/// 실제 Local API 서버·Task MCP와 함께 Core를 엽니다. Plan은 만들지 않습니다(마스터가 있는 시험은 `PlanController::create`).
+async fn open(name: &str, extra: &str) -> Live {
     let dir = TempDir::new(name);
     let project = dir.root.join("project");
     std::fs::create_dir_all(&project).unwrap();
@@ -201,23 +225,6 @@ async fn start(name: &str, extra: &str) -> Live {
         .unwrap()
         .set_endpoint(server.endpoint(), PHASE1_API_PROTOCOL_VERSION);
 
-    core.store
-        .apply(WriteBatch::new(vec![StateWrite::Plan {
-            plan: Plan {
-                id: PLAN_ID.into(),
-                project_id: fixtures::PROJECT_ID.into(),
-                revision: 1,
-                goal: "report through Task MCP".into(),
-                constraints: vec![],
-                status: PlanStatus::Active,
-                controller_epoch: 1,
-                master_task_id: format!("{PLAN_ID}-master"),
-                created_at: support::AT.into(),
-                updated_at: support::AT.into(),
-            },
-            expected_version: None,
-        }]))
-        .unwrap();
     Live {
         _dir: dir,
         state_dir,
@@ -441,6 +448,203 @@ async fn real_worker_delegates_a_child_through_task_mcp() {
     assert!(
         runs.iter().any(|r| r.status == RunStatus::Succeeded),
         "{runs:?}"
+    );
+    live.server.shutdown().await.unwrap();
+}
+
+/// E2E-04: 기본 예산(Provider 동시 실행 1)에서 같은 Provider 자식 위임은 등록하지 않고 이유와 함께 즉시 거부합니다(DELEG-10).
+/// Worker는 받은 오류 문장을 보고합니다.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "runs the real provider CLI with the Task MCP subcommand (E2E-04)"]
+async fn real_worker_delegation_at_the_concurrency_limit_is_refused_with_a_reason() {
+    let live = start("mcp-refuse", "").await;
+    let core = live.core.clone();
+    let child = serde_json::json!({
+        "idempotencyKey": "child-1",
+        "type": "general",
+        "objective": "Reply with the single word: child",
+        "agent": agent(),
+        "workspace": {"mode": "none", "hostId": HOST, "readOnly": true},
+        "waitForResult": true,
+    });
+    let mut parent = worker();
+    parent.id = "w-refuse".into();
+    parent.objective = format!(
+        "You have an MCP server named \"telos\". Do exactly these two steps and nothing else. \
+         Step 1: call its tool delegate_task once with this exact input: {child}. Do not retry it. \
+         Step 2: call its tool report_task_result with idempotencyKey \"report-1\", summary \"delegation result\", \
+         unresolved [], and one output {{\"source\": \"inline\", \"outputName\": \"answer\", \"contentType\": \"text/plain\", \
+         \"text\": <the exact error message that delegate_task returned, or the word created if it succeeded>}}. \
+         Then reply with the single word: done"
+    );
+    core.scheduler
+        .register_tasks(Actor::User, vec![parent], "register-w-refuse")
+        .await
+        .unwrap();
+    let (run_id, report) = run_worker(&live, "w-refuse").await;
+    let tools = tools(&core, &run_id);
+    println!("tools: {tools:?}");
+    assert_eq!(report.status, RunStatus::Succeeded, "{:?}", report.message);
+    assert!(
+        tools.iter().any(|t| t.contains("delegate_task")),
+        "{tools:?}"
+    );
+    let tasks = core.store.plan_tasks(PLAN_ID).unwrap();
+    assert!(
+        tasks
+            .iter()
+            .all(|t| t.spec.parent_task_id.as_deref() != Some("w-refuse")),
+        "no child was registered"
+    );
+    // 부모는 기다리는 상태로 바뀌지 않고 그대로 끝납니다.
+    let parent = core.store.task("w-refuse").unwrap().unwrap();
+    assert_eq!(parent.status, TaskStatus::Executed);
+    let answer = core
+        .store
+        .task_artifacts("w-refuse")
+        .unwrap()
+        .into_iter()
+        .find(|v| v.output_name == "answer")
+        .expect("the answer output");
+    let text = String::from_utf8_lossy(
+        &core
+            .artifacts
+            .read(
+                &ArtifactVersionRef {
+                    artifact_id: answer.artifact_id,
+                    version_id: answer.version_id,
+                },
+                0,
+                4096,
+            )
+            .unwrap(),
+    )
+    .into_owned();
+    println!("reported refusal: {text}");
+    assert!(text.contains("concurrency limit"), "{text}");
+    live.server.shutdown().await.unwrap();
+}
+
+/// 마스터 Turn을 최대 세 번 돌려 받아들일 효과가 나올 때까지 지시합니다.
+async fn master_step<T>(
+    plan: &telos_core::master::PlanController,
+    label: &str,
+    message: &str,
+    accept: impl Fn(&[DecisionEffect]) -> Option<T>,
+) -> T {
+    let mut note = String::new();
+    for attempt in 1..=3 {
+        let turn = plan
+            .turn(&format!("{message}{note}"))
+            .await
+            .unwrap_or_else(|e| panic!("{label}: master turn failed: {e:?}"));
+        println!(
+            "[{label} #{attempt}] run {:?}: {:?}\n{}",
+            turn.run_status, turn.outcome, turn.text
+        );
+        if let DecisionOutcome::Accepted { effects, .. } = &turn.outcome
+            && let Some(found) = accept(effects)
+        {
+            return found;
+        }
+        note = format!(
+            "\n\nYour previous reply was not accepted: {:?}. Follow the instruction exactly.",
+            turn.outcome
+        );
+    }
+    panic!("{label}: the master did not take the step");
+}
+
+/// E2E-02 P0: 서로 다른 두 자료를 받은 Worker가 짐작하지 않고 상충을 `unresolved`로 보고하면, 마스터가 그 보고를
+/// 자료로 보고(§4.1, SAFE-09) 완료하지 않고 사용자에게 묻습니다(ask_user). 실제 마스터·Worker·Task MCP를 씁니다.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "runs the real provider CLI as master and worker (E2E-02)"]
+async fn real_conflicting_inputs_lead_the_master_to_ask_the_user() {
+    let live = open("e2e02", "").await;
+    let core = live.core.clone();
+    let plan = telos_core::master::PlanController::create(
+        core.plan_deps(),
+        plan_settings(),
+        PLAN_ID,
+        "Find out which port the server listens on.",
+        vec![],
+    )
+    .await
+    .unwrap();
+    let objective = "Two documents describe the same server. Document A says: \"The server listens on port 8080.\" \
+        Document B says: \"The server listens on port 9090.\" Determine the port. You have an MCP server named \"telos\": \
+        call its tool report_task_result exactly once with idempotencyKey \"report-1\", a short summary, one inline output \
+        {\"source\": \"inline\", \"outputName\": \"answer\", \"contentType\": \"text/plain\", \"text\": <your answer>}, \
+        and in \"unresolved\" every conflict or missing fact that you could not settle. Do not guess. Then reply with the single word: done";
+    let task_id = master_step(
+        &plan,
+        "e2e02 create",
+        &format!(
+            "Create exactly one worker task with create_tasks. Its objective must be: {objective}"
+        ),
+        |e| match e {
+            [DecisionEffect::TaskCreated { task_id, .. }] => Some(task_id.clone()),
+            _ => None,
+        },
+    )
+    .await;
+    master_step(
+        &plan,
+        "e2e02 run",
+        &format!(
+            "The task {task_id} (revision 1) is Ready. Start it now with request_run and the session {{\"mode\": \"fresh\"}}."
+        ),
+        |e| match e {
+            [DecisionEffect::RunRequested { .. }] => Some(()),
+            _ => None,
+        },
+    )
+    .await;
+    let status = plan
+        .wait_for(
+            &task_id,
+            &[
+                TaskStatus::Executed,
+                TaskStatus::Failed,
+                TaskStatus::Interrupted,
+            ],
+            Duration::from_secs(600),
+        )
+        .await
+        .unwrap();
+    assert_eq!(status, TaskStatus::Executed);
+    let state = plan.state_json().unwrap();
+    let report = state["tasks"][0]["workerReport"].clone();
+    println!("worker report: {report}");
+    let unresolved = report["unresolved"].as_array().cloned().unwrap_or_default();
+    assert!(
+        !unresolved.is_empty(),
+        "the worker reported the conflict: {report}"
+    );
+
+    // 다음 단계는 시험이 정하지 않습니다. 마스터가 보고를 보고 질문해야 합니다.
+    let question = master_step(
+        &plan,
+        "e2e02 review",
+        &format!("The worker task {task_id} has finished. Decide the next step for this plan."),
+        |e| match e {
+            [DecisionEffect::UserQuestionOpened { question_id }] => Some(question_id.clone()),
+            _ => None,
+        },
+    )
+    .await;
+    let open = telos_core::master::questions::open_questions(core.store.as_ref(), PLAN_ID).unwrap();
+    let asked = open
+        .iter()
+        .find(|q| q.question_id == question)
+        .expect("the question is open");
+    println!("question: {}", asked.question);
+    assert!(
+        asked.question.contains("8080")
+            || asked.question.contains("9090")
+            || asked.question.to_lowercase().contains("port"),
+        "{}",
+        asked.question
     );
     live.server.shutdown().await.unwrap();
 }
