@@ -1,7 +1,18 @@
-//! 검증·승인 (Spec §11, PH1-VALIDATION). H0 공개 인터페이스이며 구현은 PH1-VALIDATION이 합니다.
+//! 검증·승인 (Spec §11, PH1-VALIDATION). 구현은 [`LocalValidator`]와 [`StoreApprovalService`]입니다.
 //!
 //! 명령 검증은 설정에 이름으로 등록한 명령만 실행합니다(H0 D8). 판정은 [`ValidationJob`]으로 기록하고
 //! Scheduler의 `on_validation_finished`로 알립니다. 승인은 실행 직전 `ApprovalDecision::permits`로 다시 확인합니다.
+
+mod approval;
+mod local;
+mod time;
+
+pub use approval::{ApprovalServiceConfig, StoreApprovalService};
+pub use local::{
+    DEFAULT_CANCEL_GRACE, DEFAULT_MAX_BUFFERED_BYTES, DEFAULT_MAX_LINE_BYTES,
+    DEFAULT_MAX_LOG_BYTES, LocalValidator, LocalValidatorConfig, LocalValidatorDeps,
+};
+pub use time::Clock;
 
 use async_trait::async_trait;
 use telos_schema::{
