@@ -2,7 +2,7 @@
 //!
 //! 계획은 저장된 `ContextSnapshot`(실행 폴더·Prompt)과 Task(모델·읽기 전용·역할)에서만 만듭니다.
 //! Local API 클라이언트가 보낸 경로·권한을 쓰지 않습니다 (§7.2, §9.1). Provider별 기본값은 [`LaunchDefaults`]이며
-//! 바꾸는 방법은 `docs/phase-1/OPERATING_DECISIONS.md`의 OD-21에 적었습니다.
+//! 바꾸는 방법은 `docs/phase-1/OPERATING_DECISIONS.md`의 OD-30에 적었습니다.
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -74,7 +74,7 @@ fn refuse(message: &str) -> AdapterError {
     }
 }
 
-/// Provider별 실행 기본값 (OD-21). Phase 0 실환경 시험에서 쓴 값을 기준으로 합니다.
+/// Provider별 실행 기본값 (OD-30). Phase 0 실환경 시험에서 쓴 값을 기준으로 합니다.
 #[derive(Debug, Clone)]
 pub struct LaunchDefaults {
     pub claude_permission_mode: String,

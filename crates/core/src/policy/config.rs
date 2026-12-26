@@ -23,7 +23,7 @@ use crate::{
 
 pub const DEFAULT_BUDGET_PROFILE: &str = "default";
 
-/// 설정에 예산 Profile이 없을 때의 `default` Profile입니다 (OD-21).
+/// 설정에 예산 Profile이 없을 때의 `default` Profile입니다 (OD-31).
 pub fn default_budget_profile() -> BudgetProfile {
     BudgetProfile {
         id: DEFAULT_BUDGET_PROFILE.into(),
