@@ -1,7 +1,7 @@
 # TelosWeaver — 범용 멀티 에이전트 오케스트레이터 설계 및 기능 명세 (v1.5)
 
 > **프로젝트명:** TelosWeaver (`telos-weaver`)  
-> **문서 버전:** 1.5 (개정 1.5.17)  
+> **문서 버전:** 1.5 (개정 1.5.18)  
 > **작성일:** 2026-10-23  
 > **수정일:** 2026-12-27  
 > **문서 유형:** 제품 범위·아키텍처·실행 계약·기능 요구사항·개발 및 검증 계획  
@@ -50,6 +50,7 @@
 | v1.5.15 | 2026-12-27 | PH1-ARTIFACT 구현에서 정한 규칙: 내용 저장 위치·임시 파일을 거친 등록·읽을 때 확인·정리 유예(§5.3), 보고 출력 등록의 경로·JSON·기본값 규칙과 출력 계약 검사, `task-output` 입력의 채택 결과 선택과 문제 판정(§10), 참조 Checksum 조회 `Store::referenced_artifact_checksums`(REQ1-004) |
 | v1.5.16 | 2026-12-27 | PH1-WORKSPACE 구현 규칙: 모드별 위치·잠금·다시 쓰기, 고정과 Diff Artifact, 승인 Revision 반영 방식(꺼낸 Branch와 꺼내지 않은 Branch), 원본 읽기 잠금, 정리와 Branch 보존(§10). PH1-CONFIG 구현 규칙: 파일 크기·필드별 합성·상속과 초기화, 권한 교집합의 출처, Digest 계산, 설치 기록 형식·잠금·같은 값 처리(§13.1) |
 | v1.5.17 | 2026-12-27 | PH1-CONTEXT 구현 규칙: Snapshot의 환경·지침·입력·설정 출처와 차단 판정, Capsule 지정·기본 생성, Prompt의 지침·자료 구분과 본문 상한(§6.1). Run별 최종 설정 `ContextSnapshot.resolvedConfig`(REQ1-005) |
+| v1.5.18 | 2026-12-27 | PH1-HOST·PH1-MASTER H1 범위 구현 규칙: 마스터 Turn은 제어용 Task의 새 Revision이고 Core만 준비, 결정 집행의 멱등 범위·현재 마스터 Run 확인·집행 kind(§4.1). 실행 시작의 설정 Digest 비교·실행 폴더·Prompt 구성, 이벤트 검사와 누적 상한, 성공 Run의 출력 수집과 출력 계약 미충족 실패(§7.3). Adapter에 Native Session ID 전달(§8.1). 프로세스 증거가 없을 때의 재시작 처리(§14.3). `Scheduler::prepare_control_turn`(REQ1-006, §4.1) |
 
 ## 목차
 
@@ -223,6 +224,8 @@ P0 마스터는 제한된 Task 목록과 하위 위임을 생성하며 기본 �
 Plan별 활성 마스터 제어권은 하나입니다. 재개·교체 시 `controllerEpoch`를 올리고 이전 마스터의 뒤늦은 결정을 실행하지 않습니다. 마스터 실행도 별도 Run과 Usage를 가지며 Worker의 예산·슬롯과 구분해 기록합니다.
 
 마스터 실행은 Plan의 제어용 Task(`type: general`, `role: master`)로 기록하여 같은 Task/Run·Adapter 계약을 사용합니다. 제어용 Task의 수명은 Worker 완료 의존성과 분리하고, 마스터의 자식 대기가 Worker 실행을 막지 않도록 제어 슬롯과 실제 프로세스 상한을 함께 적용합니다.
+
+**마스터 구현(PH1-MASTER, REQ1-006):** 제어용 Task의 ID는 `<plan>-master`이며 마스터 Turn 하나가 그 Task의 새 Revision 하나입니다. Turn 준비(`Scheduler::prepare_control_turn`)는 Core(`Actor::User`)만 할 수 있고, Task가 Ready·Executed·Failed일 때 Revision을 올려 목표를 이번 Turn 입력(Plan 상태·사용자 메시지·응답 형식)으로 바꾼 뒤 Ready로 둡니다. 이전 마스터 Session이 있으면 `resume`, 없으면 `fresh`로 실행합니다. 결정 JSON은 Run의 답변 글에서 읽고 코드 블록으로 감싼 것도 받습니다. 결정은 최신 Revision의 마지막 마스터 Run에서 나온 것만 집행하며, 멱등 범위는 `master-decision`, Digest는 결정 인자 Digest(§4.3)입니다. Phase 1 H1 범위에서 집행하는 종류는 `create_tasks`(마스터 이름으로 등록하고 Plan Revision을 올림)·`request_run`·`request_cancel`이며 나머지는 거부합니다. 적용 결과는 멱등 기록과 Journal `DecisionApplied`로 남기고, 마스터 상태는 메모리에 두지 않고 저장소에서 다시 읽습니다.
 
 ### 4.2 구조화 결정 계약
 
@@ -607,6 +610,8 @@ Turn 완료, 프로세스 종료, Task 검증 성공은 별도 사건입니다. 
 
 시작 실패, 인증 오류, 잘못된 설정, Protocol Parse, Tool Denial, Timeout, Resource Limit, Provider 오류를 구분합니다. Run·실행 경로·버전·실패 단계를 연결하며 알 수 없는 상태를 성공으로 처리하지 않습니다.
 
+**실행 구현(PH1-HOST):** 시작 직전 현재 설정 Digest를 Snapshot의 `resolvedConfig` Digest와 비교해 다르면 시작하지 않습니다. 실행 폴더는 Snapshot의 `environment.cwd`이고, Workspace가 없는 읽기 전용 Run은 Core 상태 디렉터리의 Task별 임시 폴더를 씁니다(같은 Task의 Resume이 같은 폴더를 보도록). Provider 입력은 Task 목표·제약·출력 계약 설명 뒤에 문맥 본문(§6.1)을 붙입니다. 마스터와 읽기 전용 Run은 쓰기 도구를 막거나 읽기 모드로 실행합니다(기본값은 `docs/phase-1/OPERATING_DECISIONS.md` OD-30). Adapter가 시작을 거부하면 시작 거부로 보고합니다. 이벤트는 순번·Schema Version·이벤트 크기와 Run 누적 상한(16 MiB, 50,000개)을 검사해 저장하고 사용량 이벤트는 사용량 기록으로 함께 남깁니다. 검사 실패는 취소·정리 뒤 `Interrupted`, 누적 상한 초과는 `Failed`(Resource Limit)입니다. 성공한 쓰기 Run은 Git Worktree를 고정하고 Diff를 만든 뒤, 출력 계약의 파일과 답변 글을 출력으로 등록하고 필수 출력(`workspace-diff`·`context-capsule` 제외)을 검사합니다. 미충족은 `Failed`(Provider 오류)이고, 충족하면 출력 참조를 TaskResult에 더한 뒤 Scheduler에 종료를 알립니다.
+
 ### 7.4 Agy 처리 기준
 
 Headless 스트림 입력은 Turn별로 직렬화하고 `result`를 소비한 다음 후속 입력을 보냅니다. `stdin`을 열어 둔 채 프로세스 종료만 기다리지 않습니다. `result.status`, Tool Event, 진단, 최종 Validation을 함께 확인합니다.
@@ -744,6 +749,8 @@ Session은 여러 Run에서 재사용할 수 있습니다. 동일 Session의 쓰
 | `capsule` | 다른 Provider로 인계, Fork 미지원, 긴 이력 축소 | 목표·결정·근거·제약·미해결 사항 선별 |
 
 마스터는 `ContextPlan`에 전략·필수 입력·분기 기준·선택 이유·대체 경로를 제안하고 Core가 검증합니다. 다른 Provider의 Native Session으로 직접 복제할 수 있다고 가정하지 않습니다.
+
+Session 기록과 Context Snapshot에는 Core Session ID를 남기고, Scheduler가 실행 직전 Adapter에 넘기는 문맥에서만 원래 Session을 그 기록의 Native Session ID로 바꿉니다(REQ1-006).
 
 ### 8.2 분기 계약
 
@@ -1104,6 +1111,8 @@ Core SQLite와 파일 저장소를 원본으로 두며, UI는 API의 상태 Snap
 스케줄러 소유권과 `controllerEpoch`를 조건부 갱신하여 이전 제어자의 결정을 차단합니다. 실행 의도 기록 후 실제 시작 전 장애와 시작 후 응답 유실을 구분할 수 있도록 Adapter의 멱등성·상태 확인을 시험합니다. 외부 변경의 결과를 확정할 수 없으면 NeedsReconciliation으로 두고 무조건 재실행하지 않습니다.
 
 **실행 의도 단계(H0 계약 `RunIntent`):** `recorded`(전달 전) → `dispatched`(Adapter에 요청, 시작 결과 미수신) → `started`(시작 결과·Native ID·프로세스 정체성 수신) → `settled`(종료 확정), 전달 전 취소는 `abandoned`입니다. 재시작 때 `recorded`는 다시 전달할 수 있고, `dispatched`·`started`는 실제 프로세스·Session을 대조합니다. 프로세스 정체성은 Host·PID·OS의 프로세스 시작 시각·Run 실행 토큰의 SHA-256으로 기록합니다. 멱등 키는 기능 범위별로 입력 Digest와 함께 저장하고, 같은 키·같은 Digest는 처음 결과를 재생, 다른 Digest는 거부합니다. 상태 변경 기록(`JournalEntry`)은 프로젝트 DB 안에서 1부터 빈틈없이 올라가는 `sequence`를 가지며 UI·API 구독 커서로 씁니다. Provider 원본 이벤트는 Run별 `sequence`로 따로 저장합니다.
+
+**프로세스 증거가 없을 때(PH1-HOST):** Phase 1 H1 범위의 HOST는 `ProcessEvidence`를 돌려주지 않습니다. 그래서 재시작 때 `dispatched`·`started` Run은 생존을 확인할 수 없어 모두 `NeedsReconciliation`으로 두고 잠금을 유지하며 다시 실행하지 않습니다. 정리는 사용자가 결정합니다.
 
 **조건부 쓰기와 Journal(PH1-PERSIST, REQ1-001):** 쓰기 묶음 하나가 한 Transaction이며 하나라도 어긋나면 상태·Journal 모두 남지 않고 번호도 쓰지 않습니다. 새 기록의 버전은 1, 갱신은 읽은 버전과 같을 때만 적용해 1 올립니다. `stateVersion` 필드가 없는 Plan·예산 장부는 저장소가 버전을 따로 관리해 조회 때 함께 돌려줍니다. 실행 의도는 `recorded`로만 만들 수 있고 Run마다 하나이며, 단계를 뒤로 옮기거나 요청 내용(Run·멱등 키·Digest)을 바꾸는 쓰기는 거부합니다. Session·Context Snapshot·Artifact Version·사용량 기록은 불변이어서 같은 내용의 재기록은 무시하고 다른 내용은 거부합니다. 같은 멱등 키가 이미 있으면 그 묶음 전체를 적용하지 않고, Digest가 같으면 재생·다르면 충돌로 구분해 알립니다. 잠금 인수는 이전 잠금 해제와 Epoch를 올린 새 잠금 획득을 한 묶음으로 하며, 그 뒤 이전 소유자의 해제는 거부합니다. Journal 종류는 Plan·Task·Run·실행 의도·Session·결정 적용·Artifact 등록·검증·승인·잠금·Workspace·예산·사용량·제어입니다. 항목의 `payload`에는 변경 뒤 기록을 넣어 UI가 추가 조회 없이 상태를 갱신할 수 있게 합니다. Context Snapshot·Artifact 참조·멱등 키 기록과 내용이 같은 재기록은 Journal 항목을 만들지 않습니다. 대상 기록이 없는 항목은 결정 적용(`DecisionApplied`)과 제어(`Control`)만 직접 쓸 수 있습니다. Journal은 오래된 항목부터 지울 수 있고, 지워진 범위를 가리키는 커서는 `cursor_expired`입니다. 번호는 지운 뒤에도 이어집니다. Provider 원본 이벤트는 Run별 `sequence`로 따로 저장하고 Journal 번호를 쓰지 않으며, 같은 Run·같은 `sequence`의 재전달은 무시합니다.
 
