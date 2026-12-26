@@ -181,13 +181,18 @@ test(
     const rn = await first.client.rnStatus();
     assert.equal(rn.available, false);
     await assert.rejects(
-      first.client.request("rn.send", {
+      first.client.rnSend({
         idempotencyKey: "live-stub-rn-1",
-        endpoint: { endpointId: "ep-1", hostId: "h-1", provider: "claude" },
+        endpoint: {
+          hostId: first.state.hello.hostId,
+          provider: "claude",
+          nativeSessionId: "sess-nonexistent",
+          fingerprint: "fp-nonexistent",
+        },
         text: "test",
         ttlSecs: 60,
       }),
-      (e) => e.code === "unsupported_method",
+      (e) => e.code === "unavailable",
     );
 
     // Detach keeps Core alive; second connection reuses same PID

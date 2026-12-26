@@ -59,7 +59,11 @@ export async function run(): Promise<void> {
         `missing command telosWeaver.${command}`,
       );
     }
-    results.push("Phase 1 native commands registered");
+    assert.ok(
+      commands.includes("telos.rnSend"),
+      "missing command telos.rnSend",
+    );
+    results.push("Phase 1 native commands (including telos.rnSend) registered");
 
     await vscode.workspace
       .getConfiguration("telosWeaver")
