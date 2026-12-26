@@ -338,7 +338,7 @@ python -B docs\phase-1\evidence\PH1-INTEGRATION\agy_summary_cleanup.py --apply
 
 ## 7. 실환경 사전 실험 대화 ID 및 정리 안내
 
-구현 전·후속 `agy` 1.6.4 동작 확인 과정에서 아래 **13개** 실험 대화(1차 8개 + 3차 후속 5개)가 `~/.gemini/antigravity/` 아래에 생성되었습니다. 본 세션에서 직접 삭제하지 않았으므로 미정리 상태로 기록합니다. 통합 담당이 아래 13개 ID와 임시 MCP 캐시 2건·임시 폴더를 정리해 주시면 됩니다.
+구현 전·후속 `agy` 1.6.4 동작 확인 과정에서 아래 **13개** 실험 대화(1차 8개 + 3차 후속 5개)가 `~/.gemini/antigravity/` 아래에 생성되었습니다. 2026-12-27에 통합 담당이 13개 ID와 임시 MCP 캐시 2건·임시 폴더를 지우고 요약 색인을 정리했습니다(§4.4).
 
 > **주의:** 현재 작업 세션 `e5e50220-185b-44ed-b6bc-5a6478ea16a0` 및 사용자의 다른 대화는 절대 삭제하지 않습니다.
 
@@ -351,12 +351,12 @@ python -B docs\phase-1\evidence\PH1-INTEGRATION\agy_summary_cleanup.py --apply
 | 5 | `7c88d867-e269-463a-aa68-db4d50b7a85a` | `exp2.py` (`midturn-notool`) | `%TEMP%\telos-agy-exp\midturn-notool` | 정리함(2026-12-27, 통합 담당) |
 | 6 | `f52be475-3b0a-49fc-ac65-d4fec50652b0` | `exp3.py` (`mcp-dir-vs-name`) | `%TEMP%\telos-agy-exp\mcp-dir-vs-name` | 정리함(2026-12-27, 통합 담당) |
 | 7 | `87b8a71f-d862-4c30-88d0-1ebd140ff147` | `exp3.py` (`midturn-plain`) | `%TEMP%\telos-agy-exp\midturn-plain` | 정리함(2026-12-27, 통합 담당) |
-| 8 | `c706302c-25f6-4625-8f3c-b833f0dc5f1a` | `exp3.py` (`midturn-tool`) | `%TEMP%\telos-agy-exp\midturn-tool` | 미정리 (1차 실험) |
-| 9 | `8fb5f410-074b-463b-a061-27d6af6db0c9` | `exp_denied.py` (`whoami-noquotes`) | `%TEMP%\telos-agy-exp-denied\whoami-noquotes` | 미정리 (3차 후속 실험) |
-| 10 | `a6517ea4-05b4-45db-a172-e2c31f9ef48e` | `exp_denied.py` (`unsandboxed-cmd`) | `%TEMP%\telos-agy-exp-denied\unsandboxed-cmd` | 미정리 (3차 후속 실험) |
-| 11 | `7c685af8-37ac-41c3-9495-2e74497d66cb` | `exp_denied.py` (`write-file-review`) | `%TEMP%\telos-agy-exp-denied\write-file-review` | 미정리 (3차 후속 실험) |
-| 12 | `350433de-ad4c-470d-bfeb-7cdeee879166` | `exp_denied2.py` (`deny-command-settings`) | `%TEMP%\telos-agy-exp-denied\deny-command-settings` | 미정리 (3차 후속 실험) |
-| 13 | `6b6f0ffe-f760-4e62-b3ac-c3946b1f7b04` | `exp_denied2.py` (`shell-injection-raw`) | `%TEMP%\telos-agy-exp-denied\shell-injection-raw` | 미정리 (3차 후속 실험) |
+| 8 | `c706302c-25f6-4625-8f3c-b833f0dc5f1a` | `exp3.py` (`midturn-tool`) | `%TEMP%\telos-agy-exp\midturn-tool` | 정리함(2026-12-27, 통합 담당) |
+| 9 | `8fb5f410-074b-463b-a061-27d6af6db0c9` | `exp_denied.py` (`whoami-noquotes`) | `%TEMP%\telos-agy-exp-denied\whoami-noquotes` | 정리함(2026-12-27, 통합 담당) |
+| 10 | `a6517ea4-05b4-45db-a172-e2c31f9ef48e` | `exp_denied.py` (`unsandboxed-cmd`) | `%TEMP%\telos-agy-exp-denied\unsandboxed-cmd` | 정리함(2026-12-27, 통합 담당) |
+| 11 | `7c685af8-37ac-41c3-9495-2e74497d66cb` | `exp_denied.py` (`write-file-review`) | `%TEMP%\telos-agy-exp-denied\write-file-review` | 정리함(2026-12-27, 통합 담당) |
+| 12 | `350433de-ad4c-470d-bfeb-7cdeee879166` | `exp_denied2.py` (`deny-command-settings`) | `%TEMP%\telos-agy-exp-denied\deny-command-settings` | 정리함(2026-12-27, 통합 담당) |
+| 13 | `6b6f0ffe-f760-4e62-b3ac-c3946b1f7b04` | `exp_denied2.py` (`shell-injection-raw`) | `%TEMP%\telos-agy-exp-denied\shell-injection-raw` | 정리함(2026-12-27, 통합 담당) |
 
 추가 임시 부산물:
 - MCP 도구 Schema 캐시 2개: `~/.gemini/antigravity/mcp/telos-task_telosweaver`, `~/.gemini/antigravity/mcp/dir-unique-123_telosweaver`
