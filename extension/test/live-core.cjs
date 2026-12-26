@@ -164,18 +164,18 @@ test(
     await jfeed.start();
     jfeed.dispose();
 
-    // Stub responses: interventions.* and rn.*
-    const interventions = await first.client.listInterventions({
-      planId: "plan-nonexistent",
-    });
-    assert.deepEqual(interventions, { interventions: [] });
+    // interventions.* (H2): unknown Plan and unknown intervention are not_found. rn.* is still a stub.
+    await assert.rejects(
+      first.client.listInterventions({ planId: "plan-nonexistent" }),
+      (e) => e.code === "not_found",
+    );
     await assert.rejects(
       first.client.answerIntervention({
         idempotencyKey: "live-stub-int-1",
         interventionId: "int-nonexistent",
         answer: { kind: "text", text: "test" },
       }),
-      (e) => e.code === "unsupported_method",
+      (e) => e.code === "not_found",
     );
 
     const rn = await first.client.rnStatus();
