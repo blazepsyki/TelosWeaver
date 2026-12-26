@@ -303,6 +303,27 @@ async fn validation_rework_and_completion_follow_master_decisions() {
         }]
     );
     assert_eq!(h.task("w1").status, TaskStatus::Completed);
+    // 마스터 Turn과 Worker Run의 사용량이 모두 Plan 사용량에 들어갑니다 (MASTER-05, FORK-04).
+    let usage = h.core.store.plan_usage(PLAN_ID).unwrap();
+    let master_task = h
+        .core
+        .store
+        .plan(PLAN_ID)
+        .unwrap()
+        .unwrap()
+        .value
+        .master_task_id;
+    assert!(
+        usage
+            .iter()
+            .any(|u| u.role == UsageRole::Master && u.task_id == master_task),
+        "{usage:?}"
+    );
+    assert!(
+        usage
+            .iter()
+            .any(|u| u.role == UsageRole::Worker && u.task_id == "w1")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
