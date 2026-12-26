@@ -42,3 +42,4 @@
 | `cargo test -p telos-core --test phase1 e2e01 -- --ignored --nocapture --test-threads 1` | 2026-12-27 | 동일 | 통과 | 1개 통과(86초). 마스터·초안 Claude `haiku`, 검토·요약 Agy `gemini-4-carbon-low` | 0 | 실환경 |
 | `cargo test -p telos-core --test phase1 e2e14 -- --ignored --nocapture --test-threads 1` | 2026-12-27 | 동일 | 통과 | 1개 통과(35초). 마스터·Worker Claude `haiku`. 앞선 두 번은 실패: 마스터가 기한을 오해해 질문(위 §3), 진단 추가 전 15분 대기 | 0 | 실환경 |
 | `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check` | 2026-12-27 | 동일 | 회귀·경고 없음 | 436개 통과, 실패 0개, 무시 64개. clippy 통과, fmt 차이 없음 | 0 | 워크스페이스 회귀 |
+| `cargo test --offline --workspace`, `host_linux -- --ignored`, `phase1_h2`(3회), clippy, `cargo fmt --all --check` | 2026-12-27 | Linux x64 / Psyki-NAS | 회귀·경고 없음 | 436개 통과, 실패 0개, 무시 66개. `host_linux` 통과, `phase1_h2` 매회 8개 통과, clippy 통과, fmt 차이 없음 | 0 | 워크스페이스 회귀(`4487eb3`). 실제 Provider E2E는 돌리지 않음(§3) |
