@@ -40,10 +40,11 @@ npm run build
 - **Task 상세 보기:** `tasks.inspect` 결과를 읽기 전용 가상 문서(`telos-task:`)로 엽니다(UI-06). 계약, 입출력 산출물 Version, Snapshot, 실행·검증·승인 기록을 표시합니다.
 - **Artifact / Diff 열기:** `artifacts.read`(512 KiB 이하 Base64 조각)를 끝까지 읽어 읽기 전용 가상 문서(`telos-artifact:`)로 엽니다. `workspace-diff` 및 `diff` 산출물은 `diff` 언어로 엽니다(UI-04, GIT-04).
 - **Run 출력 구독:** `runs.subscribe`로 Run별 정규화 이벤트를 OutputChannel에 표시합니다(UI-02).
-- **사용자 개입 목록 보기 / 응답:** `interventions.list`를 조회하고 응답 시 `interventions.answer`를 호출합니다. Core가 `unsupported_method`로 답하면 미지원 상태를 그대로 안내합니다(UI-03).
+- **사용자 개입 목록 보기 / 응답:** `interventions.list`를 조회하고 응답 시 `interventions.answer`를 호출합니다(UI-03).
+- **Telos: RN 메시지 보내기 (`telos.rnSend`):** QuickInput으로 Endpoint 4개 필드(`hostId`, `provider`, `nativeSessionId`, `fingerprint`), 메시지 본문, TTL(초, 기본 300)을 입력해 `rn.send`를 호출합니다. 입력 단위로 멱등 키를 한 번 생성해 재시도 때 재사용하며, 결과는 접수(`messageId`)와 전달 Receipt 상태·사유를 구분해 표시합니다(COMM-05, DELEG-09). 최근 전송 Receipt(최대 20개, 메모리만)는 TreeView의 `rn` 노드 아래에 표시합니다.
 - **출력 보기:** 크기 상한(256 KiB, 한 줄 4096자)이 있는 OutputChannel을 엽니다. 마스터 Turn 결과(`Control` Journal 항목)와 Run 출력, 연결 상태 전환을 표시합니다.
 
-Explorer의 **TelosWeaver** 패널은 연결되었을 때 `Health`(Core 정보·구성 요소·Provider·`rn`)와 `Plans → Tasks → Runs` 트리를 표시합니다. 연결이 끊기거나 오류 상태가 되면 이전 Health·Core 정보·라이브 Plan 상태를 숨기고 프로젝트 경로와 진단만 표시합니다.
+Explorer의 **TelosWeaver** 패널은 연결되었을 때 `Health`(Core 정보·구성 요소·Provider·`rn` 상태/RPC 버전/Commit/비호환·Degraded 사유 및 최근 전송 Receipt)와 `Plans → Tasks → Runs` 트리를 표시합니다(UI-10, COMM-08). 연결이 끊기거나 오류 상태가 되면 이전 Health·Core 정보·라이브 Plan 상태·Receipt 목록을 숨기고 프로젝트 경로와 진단만 표시합니다.
 
 API 토큰은 계약상 사용자 파일에서 읽어 `core.hello` 인증에만 사용하며 `scope.kind === "client"`를 확인합니다. 설정·로그·UI에는 저장하지 않습니다.
 
@@ -51,7 +52,7 @@ API 토큰은 계약상 사용자 파일에서 읽어 `core.hello` 인증에만 
 
 - Local Core API 버전 `1.0`(Phase 0 `0.2`와 비호환, H0 D13), UTF-8 NDJSON 한 줄 1 MiB, 대기 요청 32개, 요청/연결 기본 제한 5초, 새 Core 시작 준비 대기 기본 60초입니다.
 - `plans.inspect`가 반환한 커서부터 `journal.subscribe`를 열어 `journal.entry` 알림으로 트리를 실시간 갱신합니다. `cursor_expired`나 예기치 않은 구독 종료 시 `plans.inspect` 후 다시 구독합니다.
-- `plans.message`·`plans.cancel`·`tasks.cancel`은 접수 상태와 완료 상태를 구분해 표시합니다. `interventions.answer`의 `unsupported_method`와 `rn.status`의 `unavailable`은 미지원·미가용으로 그대로 표시합니다.
+- `plans.message`·`plans.cancel`·`tasks.cancel`·`rn.send`는 접수 상태와 실제 완료/전달 상태를 구분해 표시합니다. 어떤 RN Receipt 상태도 Task 완료로 표시하지 않으며, RN 미가용·비호환·Degraded 사유를 그대로 표시합니다.
 - Extension의 새 Core 시작에는 자동 설치·다운로드·Cargo 빌드·정책 파일·권한 우회를 넣지 않습니다.
 
 ## 시험

@@ -1,14 +1,17 @@
-// Explorer TreeView for Plans -> Tasks -> Runs and Health (Spec §17; UI-01, UI-10).
+// Explorer TreeView for Plans -> Tasks -> Runs and Health (Spec §17; UI-01, UI-10, COMM-05, COMM-08).
 import * as vscode from "vscode";
 import type { ConnectionState, CoreConnection } from "./core";
 import type { PlanSnapshot, PlanStore } from "./planStore";
 import type { RnStatusResult } from "./generated/ApiRnStatusResult";
 import type { RunRecord, TaskRecord } from "./generated/ApiPlansInspectResult";
+import { RnReceiptEntry, formatReceiptItem } from "./rnReceipts";
 
 export type TelosTreeNode =
   | { kind: "info"; label: string; description?: string; tooltip?: string }
   | { kind: "health-root" }
   | { kind: "health-item"; label: string; description?: string; tooltip?: string }
+  | { kind: "rn-root"; description: string; tooltip: string }
+  | { kind: "rn-receipt"; entry: RnReceiptEntry }
   | { kind: "plans-root" }
   | { kind: "plan"; snapshot: PlanSnapshot }
   | { kind: "task"; planId: string; task: TaskRecord; runs: RunRecord[] }
@@ -55,29 +58,102 @@ export function taskWaitOrError(
   return undefined;
 }
 
+function cleanReason(
+  value: string | null | undefined,
+  max = 300,
+): string | undefined {
+  if (typeof value !== "string") return undefined;
+  const clean = value.replace(/\s+/g, " ").trim();
+  if (!clean) return undefined;
+  return clean.length > max ? `${clean.slice(0, max - 1)}…` : clean;
+}
+
+function shortCommit(commit: string | null | undefined): string {
+  if (typeof commit !== "string") return "-";
+  const clean = commit.trim();
+  if (!clean) return "-";
+  return clean.length > 7 ? clean.slice(0, 7) : clean;
+}
+
+/** RN 상태·버전·Commit 및 비호환/Degraded 사유를 표시합니다 (COMM-08, UI-10). */
 export function rnDisplay(
   rnStatus: RnStatusResult | undefined,
   componentRn?: { status: string; detail?: string | null },
 ): { description: string; tooltip: string } {
   if (rnStatus) {
-    if (rnStatus.available && rnStatus.health) {
-      return {
-        description: `${rnStatus.health.status} (RPC ${rnStatus.health.rpcVersion})`,
-        tooltip: `RN ${rnStatus.health.status} · Host ${rnStatus.health.hostId} · RPC ${rnStatus.health.rpcVersion}`,
-      };
+    const reason =
+      cleanReason(rnStatus.message, 300) ?? cleanReason(componentRn?.detail, 300);
+    const shortReason =
+      cleanReason(rnStatus.message, 80) ?? cleanReason(componentRn?.detail, 80);
+    const h = rnStatus.health ?? undefined;
+    if (rnStatus.available && h) {
+      const fork = shortCommit(h.forkCommit);
+      const upstream = shortCommit(h.upstreamCommit);
+      const description =
+        h.status === "degraded"
+          ? `degraded · RPC ${h.rpcVersion} (${fork})${shortReason ? ` — ${shortReason}` : ""}`
+          : `ok · RPC ${h.rpcVersion} (${fork})`;
+      const tooltip = [
+        `RN 상태: ${h.status}`,
+        `RPC 버전: ${h.rpcVersion}`,
+        `Host: ${h.hostId}`,
+        `Fork Commit: ${fork}`,
+        `Upstream Commit: ${upstream}`,
+        reason ? `사유: ${reason}` : undefined,
+      ]
+        .filter((line): line is string => Boolean(line))
+        .join("\n");
+      return { description, tooltip };
     }
-    return {
-      description: "unavailable",
-      tooltip: "RN을 현재 사용할 수 없습니다 (unavailable).",
-    };
+    if (rnStatus.available) {
+      const statusLabel =
+        componentRn?.status === "degraded" ? "degraded" : "ok";
+      const description =
+        statusLabel === "degraded"
+          ? shortReason
+            ? `degraded — ${shortReason}`
+            : "degraded"
+          : shortReason
+            ? `ok (${shortReason})`
+            : "ok";
+      const tooltip = [
+        `RN 상태: ${statusLabel}`,
+        reason ? `사유: ${reason}` : undefined,
+      ]
+        .filter((line): line is string => Boolean(line))
+        .join("\n");
+      return { description, tooltip };
+    }
+    const description = shortReason
+      ? `unavailable (${shortReason})`
+      : "unavailable";
+    const tooltipLines = ["RN을 현재 사용할 수 없습니다 (unavailable)."];
+    if (reason) tooltipLines.push(`사유: ${reason}`);
+    if (h) {
+      tooltipLines.push(
+        `RPC 버전: ${h.rpcVersion}`,
+        `Host: ${h.hostId}`,
+        `Fork Commit: ${shortCommit(h.forkCommit)}`,
+        `Upstream Commit: ${shortCommit(h.upstreamCommit)}`,
+      );
+    }
+    return { description, tooltip: tooltipLines.join("\n") };
   }
   if (componentRn) {
-    return {
-      description: componentRn.status,
-      tooltip: componentRn.detail
-        ? `RN ${componentRn.status} (${componentRn.detail})`
-        : `RN ${componentRn.status}`,
-    };
+    const reason = cleanReason(componentRn.detail, 300);
+    const shortReason = cleanReason(componentRn.detail, 80);
+    const description =
+      componentRn.status === "degraded"
+        ? shortReason
+          ? `degraded — ${shortReason}`
+          : "degraded"
+        : shortReason
+          ? `${componentRn.status} (${shortReason})`
+          : componentRn.status;
+    const tooltip = reason
+      ? `RN 상태: ${componentRn.status}\n사유: ${reason}`
+      : `RN 상태: ${componentRn.status}`;
+    return { description, tooltip };
   }
   return {
     description: "unavailable",
@@ -95,6 +171,7 @@ export class StatusTreeProvider
     private readonly connection: CoreConnection,
     private readonly plans: PlanStore,
     private readonly getRnStatus: () => RnStatusResult | undefined,
+    private readonly getRnReceipts: () => readonly RnReceiptEntry[] = () => [],
   ) {}
 
   refresh(): void {
@@ -125,6 +202,30 @@ export class StatusTreeProvider
         const item = new vscode.TreeItem(node.label);
         item.description = node.description;
         if (node.tooltip) item.tooltip = node.tooltip;
+        return item;
+      }
+      case "rn-root": {
+        const receipts = this.getRnReceipts();
+        const item = new vscode.TreeItem(
+          "rn",
+          receipts.length > 0
+            ? vscode.TreeItemCollapsibleState.Expanded
+            : vscode.TreeItemCollapsibleState.None,
+        );
+        item.description = node.description;
+        item.tooltip = node.tooltip;
+        item.contextValue = "telosRn";
+        return item;
+      }
+      case "rn-receipt": {
+        const formatted = formatReceiptItem(node.entry);
+        const item = new vscode.TreeItem(
+          formatted.label,
+          vscode.TreeItemCollapsibleState.None,
+        );
+        item.description = formatted.description;
+        item.tooltip = formatted.tooltip;
+        item.contextValue = "telosRnReceipt";
         return item;
       }
       case "plans-root": {
@@ -306,12 +407,18 @@ export class StatusTreeProvider
       }
       const rn = rnDisplay(this.getRnStatus(), componentRn);
       rows.push({
-        kind: "health-item",
-        label: "rn",
+        kind: "rn-root",
         description: rn.description,
         tooltip: rn.tooltip,
       });
       return rows;
+    }
+
+    if (element.kind === "rn-root") {
+      return this.getRnReceipts().map((entry) => ({
+        kind: "rn-receipt",
+        entry,
+      }));
     }
 
     if (element.kind === "plans-root") {

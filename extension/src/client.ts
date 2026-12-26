@@ -20,7 +20,10 @@ import type { PlansCreateResult } from "./generated/ApiPlansCreateResult";
 import type { PlansInspectResult } from "./generated/ApiPlansInspectResult";
 import type { PlansMessageParams } from "./generated/ApiPlansMessageParams";
 import type { PlansMessageResult } from "./generated/ApiPlansMessageResult";
+import type { RnSendParams } from "./generated/ApiRnSendParams";
+import type { RnSendResult } from "./generated/ApiRnSendResult";
 import type { RnStatusResult } from "./generated/ApiRnStatusResult";
+import { receiptStatuses } from "./generated/receiptStatuses";
 import type { RunsCancelParams } from "./generated/ApiRunsCancelParams";
 import type { RunsCancelResult } from "./generated/ApiRunsCancelResult";
 import type { RunsInspectResult } from "./generated/ApiRunsInspectResult";
@@ -172,6 +175,37 @@ export function rnStatusResult(value: unknown): RnStatusResult {
     }
   }
   return value as unknown as RnStatusResult;
+}
+
+export function rnSendResult(value: unknown): RnSendResult {
+  if (
+    !record(value) ||
+    !record(value.message) ||
+    !isNonEmptyString(value.message.messageId)
+  ) {
+    throw new ConnectionError(
+      "protocol",
+      "RN 전송 응답 형식이 잘못됐습니다.",
+    );
+  }
+  if (value.receipt !== undefined && value.receipt !== null) {
+    const r = value.receipt;
+    if (
+      !record(r) ||
+      !isNonEmptyString(r.messageId) ||
+      !receiptStatuses.some((status) => status === r.status) ||
+      typeof r.updatedAt !== "string" ||
+      (r.reason !== undefined &&
+        r.reason !== null &&
+        typeof r.reason !== "string")
+    ) {
+      throw new ConnectionError(
+        "protocol",
+        "RN Receipt 응답 형식이 잘못됐습니다.",
+      );
+    }
+  }
+  return value as unknown as RnSendResult;
 }
 
 export function plansCreateResult(value: unknown): PlansCreateResult {
@@ -464,6 +498,10 @@ export class CoreClient extends EventEmitter {
 
   async rnStatus(): Promise<RnStatusResult> {
     return rnStatusResult(await this.request("rn.status", {}));
+  }
+
+  async rnSend(params: RnSendParams): Promise<RnSendResult> {
+    return rnSendResult(await this.request("rn.send", params));
   }
 
   async createPlan(params: PlansCreateParams): Promise<PlansCreateResult> {

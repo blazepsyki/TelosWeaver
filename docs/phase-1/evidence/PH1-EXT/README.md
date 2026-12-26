@@ -143,3 +143,48 @@ P0 구현을 막는 계약 변경 요청은 없습니다.
   2. `telosWeaver.corePath`에 원격 Linux `telos-weaver` 절대 경로를, `telosWeaver.hostId`에 원격 Host ID(예: `psyki-nas`)를 설정합니다.
   3. **TelosWeaver: Core 시작 / 연결** 실행 후 Explorer **TelosWeaver** 트리에서 `Health`(Core·Project·Host·Scope `client`·구성 요소·Provider·`rn: unavailable`)와 **TelosWeaver: 상태 새로 고침** 동작을 확인합니다.
   4. **TelosWeaver: 연결 해제 (Core 유지)** 뒤 원격 Core 프로세스가 살아 있고, 창 Reload 및 **TelosWeaver: Core 연결** 뒤 기존 PID와 `workspaceState`에 저장된 Plan 목록이 복원되는지 확인합니다(UI-07).
+
+---
+
+## 7. 후속 보강: RN 상태·오류·전송 UI (`ph1/extrn`, 2026-12-27)
+
+통합 담당이 Core에 `rn.status`, `rn.send`, `core.health`의 `rn` 구성 요소를 연결한 뒤, H0 기준(`COMM-05`, `COMM-08`, `UI-10`, `DELEG-09`)에 맞춰 Extension의 RN 표시와 전송 명령을 보강했습니다.
+
+| 항목 | 값 |
+|---|---|
+| 작업 Branch / Worktree | `ph1/extrn` / `D:\worktree\TelosWeaver\ph1-extrn` |
+| 담당 | Antigravity CLI Conversation `3fcf8a0b-ebb8-4a72-aff0-b4ad635e6dc0` |
+| 커밋 상태 | 미커밋(통합 담당 검수 뒤 커밋, OD-14) |
+
+### 7.1 수정·추가 파일
+
+- `extension/scripts/gen-types.mjs`: `ApiRnSendResult.schema.json`에서 `DeliveryReceiptStatus` 열거형(`receiptStatuses.ts`) 생성 추가
+- `extension/src/client.ts`: 생성 타입(`ApiRnSendParams`, `ApiRnSendResult`, `receiptStatuses`) 기반 `rnSendResult` 검증 함수 및 `CoreClient.rnSend` 추가
+- `extension/src/rnReceipts.ts`(새 파일): 메모리 전용 최근 전송 Receipt 저장소 `RnReceiptLog`(최대 20개, 중복 `messageId` 갱신), `formatRnSendSummary`(접수 `messageId`와 Receipt 상태·사유 분리, `"완료"` 미사용), `formatReceiptItem`(앞 8자·상태·사유, `"완료"` 미사용)
+- `extension/src/tree.ts`: `rnDisplay` 보강(`available`일 때 상태·`rpcVersion`·짧은 `forkCommit`, tooltip에 `rpcVersion`·짧은 `forkCommit`/`upstreamCommit`·`hostId`·사유 표시, `degraded`를 정상과 구분되는 description으로 표시, `available: false`일 때 `rn.status.message` → Health `rn` component `detail` 순으로 사유 표시), TreeView `rn` 노드(`rn-root`) 하위에 최근 전송 Receipt(`rn-receipt`) 표시
+- `extension/src/extension.ts`: 명령 `telos.rnSend` 추가(QuickInput으로 `hostId`, `provider`, `nativeSessionId`, `fingerprint`, 본문, TTL(초, 기본 300) 입력, 입력 단위 멱등 키 1회 생성 및 재시도 시 재사용, 접수/Receipt 분리 안내, RN 미가용 시 Core `unavailable` 오류 표시, 연결 해제 시 메모리 Receipt 정리)
+- `extension/package.json`: `telos.rnSend`("Telos: RN 메시지 보내기") 명령 및 `telosRn` 컨텍스트 메뉴 등록
+- `extension/src/test/host.ts`: `telos.rnSend` 명령 등록 확인 추가
+- `extension/test/rn.test.cjs`(새 파일): `rnDisplay` 5종 경우(`ok`, `degraded`, `unavailable+message`, component `detail`만, 없음), `rnSendResult` 검증(7종 정상 상태 및 잘못된 상태 거부), `RnReceiptLog` 20개 상한 및 `"완료"` 미포함 포맷, `telos.rnSend` QuickInput·재시도 멱등 키·RN 노드 하위 Receipt·`unavailable` 오류 단위 시험 4개 추가
+- `extension/test/live-core.cjs`: `rn.send` 실 Core 검증을 `client.rnSend`(4개 Endpoint 필드)와 `unavailable` 오류 기대값으로 갱신
+- `extension/README.md`, `docs/phase-1/evidence/PH1-EXT/README.md`
+
+### 7.2 시험 실행 상태 (2026-12-27, `ph1/extrn`)
+
+| 명령 | 날짜 | OS/Host | 결과 | 비고 |
+|---|---|---|---|---|
+| `npm test` (`D:\worktree\TelosWeaver\ph1-extrn\extension`) | 2026-12-27 | Windows 11 x64 / Psyki-HOME | **미실행 (통과 미기록)** | 재개된 CLI 세션의 고정 Shell 작업 디렉터리(`D:\worktree\TelosWeaver\ph1-ext`)가 이전 병합 후 삭제되어 `run_command` 도구가 명령을 시작하지 못함(`no such directory`) |
+| `npm run test:core` (`D:\worktree\TelosWeaver\ph1-extrn\extension`) | 2026-12-27 | Windows 11 x64 / Psyki-HOME | **미실행 (통과 미기록)** | 동일 사유 |
+| `npm run test:host` (`D:\worktree\TelosWeaver\ph1-extrn\extension`) | 2026-12-27 | Windows 11 x64 / Psyki-HOME | **미실행 (통과 미기록)** | 동일 사유 |
+
+### 7.3 통합 담당 확인 명령 (`D:\worktree\TelosWeaver\ph1-extrn`)
+
+```powershell
+cd D:\worktree\TelosWeaver\ph1-extrn\extension
+npm test
+$env:TELOS_CORE_EXECUTABLE = "<빌드한 Core의 절대 경로>"
+npm run test:core
+$env:TELOS_VSCODE_EXECUTABLE = "$env:LOCALAPPDATA\Programs\Microsoft VS Code\Code.exe"
+npm run test:host
+```
+

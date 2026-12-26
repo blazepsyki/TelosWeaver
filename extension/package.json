@@ -87,6 +87,11 @@
         "enablement": "isWorkspaceTrusted"
       },
       {
+        "command": "telos.rnSend",
+        "title": "Telos: RN 메시지 보내기",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
         "command": "telosWeaver.watchRun",
         "title": "TelosWeaver: Run 출력 구독",
         "enablement": "isWorkspaceTrusted"
@@ -154,6 +159,11 @@
           "command": "telosWeaver.watchRun",
           "when": "view == telosWeaver.status && viewItem == telosRun && isWorkspaceTrusted",
           "group": "1_run@1"
+        },
+        {
+          "command": "telos.rnSend",
+          "when": "view == telosWeaver.status && viewItem == telosRn && isWorkspaceTrusted",
+          "group": "1_rn@1"
         }
       ]
     },

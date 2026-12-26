@@ -21,6 +21,7 @@ import {
   taskDetailUri,
 } from "./documents";
 import { StatusTreeProvider, TelosTreeNode, phaseName } from "./tree";
+import { RnReceiptLog, formatRnSendSummary } from "./rnReceipts";
 import type { AgentSelection } from "./generated/ApiPlansCreateParams";
 import type { Intervention } from "./generated/ApiInterventionsListResult";
 import type { InterventionAnswer } from "./generated/ApiInterventionsAnswerParams";
@@ -40,6 +41,7 @@ export function activate(context: vscode.ExtensionContext) {
   const connection = new CoreConnection();
   const storage: KnownPlanStorage = context.workspaceState ?? fallbackStorage();
   const planStore = new PlanStore(storage);
+  const rnReceipts = new RnReceiptLog();
   let rnStatus: RnStatusResult | undefined;
 
   const output = vscode.window.createOutputChannel("TelosWeaver");
@@ -47,7 +49,12 @@ export function activate(context: vscode.ExtensionContext) {
     vscode.StatusBarAlignment.Left,
     20,
   );
-  const tree = new StatusTreeProvider(connection, planStore, () => rnStatus);
+  const tree = new StatusTreeProvider(
+    connection,
+    planStore,
+    () => rnStatus,
+    () => rnReceipts.list(),
+  );
   const view = vscode.window.createTreeView("telosWeaver.status", {
     treeDataProvider: tree,
   });
@@ -142,6 +149,7 @@ export function activate(context: vscode.ExtensionContext) {
     if (state.phase !== "connected") {
       disposeFeeds();
       rnStatus = undefined;
+      rnReceipts.clear();
       if (hydratedClient) {
         hydratedClient = undefined;
         planStore.clearLive();
@@ -855,6 +863,96 @@ export function activate(context: vscode.ExtensionContext) {
     await answerInterventionFlow(ctx.client, interventionId, answer);
   });
 
+  // --- Controlled RN messaging (Spec §12.2, §17; COMM-05, COMM-08, DELEG-09) ---
+  command("telos.rnSend", async () => {
+    const ctx = requireConnected();
+    if (!ctx) return;
+
+    const hostId = await vscode.window.showInputBox({
+      prompt: "대상 Endpoint의 Host ID를 입력해 주세요.",
+      value: connection.state.hello?.hostId ?? "",
+      validateInput: (v) =>
+        v.trim().length > 0 ? undefined : "Host ID를 입력해 주세요.",
+    });
+    if (!hostId) return;
+
+    const provider = await vscode.window.showInputBox({
+      prompt: "대상 Endpoint의 Provider를 입력해 주세요 (예: claude, codex, agy).",
+      validateInput: (v) =>
+        v.trim().length > 0 ? undefined : "Provider를 입력해 주세요.",
+    });
+    if (!provider) return;
+
+    const nativeSessionId = await vscode.window.showInputBox({
+      prompt: "대상 Endpoint의 Native Session ID를 입력해 주세요.",
+      validateInput: (v) =>
+        v.trim().length > 0 ? undefined : "Native Session ID를 입력해 주세요.",
+    });
+    if (!nativeSessionId) return;
+
+    const fingerprint = await vscode.window.showInputBox({
+      prompt: "대상 Endpoint의 Fingerprint를 입력해 주세요.",
+      validateInput: (v) =>
+        v.trim().length > 0 ? undefined : "Fingerprint를 입력해 주세요.",
+    });
+    if (!fingerprint) return;
+
+    const text = await vscode.window.showInputBox({
+      prompt: "전송할 메시지 본문을 입력해 주세요.",
+      validateInput: (v) =>
+        v.trim().length > 0 ? undefined : "메시지 본문을 입력해 주세요.",
+    });
+    if (!text) return;
+
+    const ttlRaw = await vscode.window.showInputBox({
+      prompt: "TTL(초, 기본 300)",
+      value: "300",
+      validateInput: (v) => {
+        const trimmed = v.trim();
+        if (!trimmed) return undefined;
+        if (!/^\d+$/.test(trimmed)) return "0 이상의 정수를 입력해 주세요.";
+        const parsed = Number(trimmed);
+        return Number.isSafeInteger(parsed) && parsed <= 0xffffffff
+          ? undefined
+          : "유효한 TTL(초)을 입력해 주세요.";
+      },
+    });
+    if (ttlRaw === undefined) return;
+    const trimmedTtl = ttlRaw.trim();
+    const ttlSecs = trimmedTtl ? Number(trimmedTtl) : 300;
+    if (
+      !Number.isSafeInteger(ttlSecs) ||
+      ttlSecs < 0 ||
+      ttlSecs > 0xffffffff
+    ) {
+      void vscode.window.showWarningMessage(
+        "TTL(초) 형식이 올바르지 않습니다.",
+      );
+      return;
+    }
+
+    const action = new IdempotentAction("rn-send", (idempotencyKey) =>
+      ctx.client.rnSend({
+        idempotencyKey,
+        endpoint: {
+          hostId: hostId.trim(),
+          provider: provider.trim(),
+          nativeSessionId: nativeSessionId.trim(),
+          fingerprint: fingerprint.trim(),
+        },
+        text: text.trim(),
+        ttlSecs,
+      }),
+    );
+    await runIdempotent(action, (res) => {
+      rnReceipts.record(res);
+      tree.refresh();
+      const summary = formatRnSendSummary(res);
+      log(summary);
+      void vscode.window.showInformationMessage(summary);
+    });
+  });
+
   // --- Per-run output feed (Spec §15, §17; UI-02) ---
   command("telosWeaver.watchRun", async (arg?: unknown) => {
     if (!vscode.workspace.isTrusted || !connection.client) return;
@@ -931,6 +1029,7 @@ export function activate(context: vscode.ExtensionContext) {
   return {
     state: () => connection.state,
     rnStatus: () => rnStatus,
+    rnReceipts: () => rnReceipts.list(),
     plans: () => planStore.allPlans(),
     client: () => connection.client,
     disconnect: () => connection.disconnect(),

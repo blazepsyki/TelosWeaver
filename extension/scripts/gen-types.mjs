@@ -65,6 +65,22 @@ await writeFile(
   join(outDir, "journalKinds.ts"),
   `// Generated from JournalEntry.schema.json. Do not edit.\nexport const journalKinds = ${JSON.stringify(journalKinds)} as const;\n`,
 );
+
+const rnSendSchema = JSON.parse(
+  await readFile(join(schemasDir, "ApiRnSendResult.schema.json"), "utf8"),
+);
+const receiptStatuses = rnSendSchema.$defs?.DeliveryReceiptStatus?.enum;
+if (
+  !Array.isArray(receiptStatuses) ||
+  receiptStatuses.length === 0 ||
+  !receiptStatuses.every((status) => typeof status === "string")
+) {
+  throw new Error("DeliveryReceiptStatus schema enum is missing");
+}
+await writeFile(
+  join(outDir, "receiptStatuses.ts"),
+  `// Generated from ApiRnSendResult.schema.json. Do not edit.\nexport const receiptStatuses = ${JSON.stringify(receiptStatuses)} as const;\n`,
+);
 console.log(
-  `generated ${names.length} contract files, event kinds, and journal kinds: ${names.join(", ")}`,
+  `generated ${names.length} contract files, event kinds, journal kinds, and receipt statuses: ${names.join(", ")}`,
 );
