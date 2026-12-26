@@ -130,10 +130,23 @@ impl StreamMapper {
 
     fn tool_step(&mut self, step: &Map<String, Value>) -> Vec<ProviderEventPayload> {
         let tool_info = step.get("tool_info").and_then(Value::as_object);
-        let name = non_empty_str(step, "tool_name")
+        let raw_name = non_empty_str(step, "tool_name")
             .or_else(|| tool_info.and_then(|info| non_empty_str(info, "name")))
-            .unwrap_or("unknown")
-            .to_owned();
+            .unwrap_or("unknown");
+        // Antigravity는 MCP 도구 호출을 `call_mcp_tool` + `parameters.{ServerName, ToolName}`으로 보냅니다.
+        // 인자 원문이나 자격은 넣지 않고 서버·도구 이름만 공통 이벤트 이름으로 정규화합니다 (PH1-AGY A1).
+        let name = if raw_name == "call_mcp_tool"
+            && let Some(params) = tool_info
+                .and_then(|info| info.get("parameters"))
+                .and_then(Value::as_object)
+            && let (Some(server), Some(tool)) = (
+                non_empty_str(params, "ServerName"),
+                non_empty_str(params, "ToolName"),
+            ) {
+            format!("mcp({server}/{tool})")
+        } else {
+            raw_name.to_owned()
+        };
         let step_index = u64_field(step, "step_index");
         let state = str_field(step, "state").unwrap_or_default();
         let mut out = Vec::new();
@@ -154,12 +167,13 @@ impl StreamMapper {
                         summary: None,
                     }));
                 }
-                let summary = tool_info
-                    .and_then(|info| non_empty_str(info, "output"))
-                    .map(truncate);
+                let (outcome, summary) = done_tool_outcome(raw_name, step, tool_info);
+                if outcome == ToolOutcome::Denied {
+                    self.denied_tool_seen = true;
+                }
                 out.push(ProviderEventPayload::ToolCompleted(ToolCompletedPayload {
                     name,
-                    outcome: ToolOutcome::Succeeded,
+                    outcome,
                     summary,
                 }));
             }
@@ -295,6 +309,83 @@ impl StreamMapper {
         }));
         out
     }
+}
+
+/// `state == "DONE"` 도구 단계의 결과를 분류합니다 (Spec §7.3, PH1-AGY 후속).
+///
+/// 1. 구조화 오류 필드(`tool_info.error`, `step.error`, `is_error`, 0이 아닌 `exit_code`)가 있으면 우선 사용합니다.
+/// 2. `agy` 1.6.4의 `stream-json`은 `run_command`가 실행에 실패해도 `state: "DONE"`과 `tool_info.output`만 보내고
+///    별도 구조화 `exit_code`·`error` 필드를 두지 않으므로, `run_command`에 한해 관측된 출력 머리말
+///    (`"Command failed to run"` 및 `"Command exited with code <0이 아닌 정수>"`)을 실패로 분류합니다.
+fn done_tool_outcome(
+    raw_name: &str,
+    step: &Map<String, Value>,
+    tool_info: Option<&Map<String, Value>>,
+) -> (ToolOutcome, Option<String>) {
+    let output = tool_info.and_then(|info| non_empty_str(info, "output"));
+    let structured_error = tool_info
+        .and_then(|info| info.get("error"))
+        .and_then(Value::as_object)
+        .and_then(|err| non_empty_str(err, "message"))
+        .or_else(|| non_empty_str(step, "error"));
+    if let Some(error_message) = structured_error {
+        let outcome = if is_permission_denial_message(error_message) {
+            ToolOutcome::Denied
+        } else {
+            ToolOutcome::Failed
+        };
+        return (outcome, Some(truncate(error_message)));
+    }
+    let is_error_flag = tool_info
+        .and_then(|info| info.get("is_error"))
+        .and_then(Value::as_bool)
+        .or_else(|| step.get("is_error").and_then(Value::as_bool))
+        .unwrap_or(false);
+    if is_error_flag {
+        let outcome = if output.is_some_and(is_permission_denial_message) {
+            ToolOutcome::Denied
+        } else {
+            ToolOutcome::Failed
+        };
+        return (outcome, output.map(truncate));
+    }
+    let nonzero_exit = tool_info
+        .and_then(|info| info.get("exit_code"))
+        .and_then(Value::as_i64)
+        .is_some_and(|code| code != 0);
+    if nonzero_exit {
+        return (ToolOutcome::Failed, output.map(truncate));
+    }
+    if raw_name == "run_command"
+        && let Some(text) = output
+        && is_run_command_failure_output(text)
+    {
+        return (ToolOutcome::Failed, Some(truncate(text)));
+    }
+    (ToolOutcome::Succeeded, output.map(truncate))
+}
+
+fn is_run_command_failure_output(output: &str) -> bool {
+    let first_line = output
+        .trim_start()
+        .lines()
+        .next()
+        .unwrap_or_default()
+        .trim();
+    if first_line.starts_with("Command failed to run") {
+        return true;
+    }
+    if let Some(rest) = first_line.strip_prefix("Command exited with code ") {
+        let token = rest
+            .split_whitespace()
+            .next()
+            .unwrap_or_default()
+            .trim_end_matches('.');
+        if let Ok(code) = token.parse::<i64>() {
+            return code != 0;
+        }
+    }
+    false
 }
 
 fn denied_action_names(res: &Map<String, Value>) -> Vec<String> {
