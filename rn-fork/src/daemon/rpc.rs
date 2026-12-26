@@ -546,7 +546,7 @@ impl Daemon {
                     sender_address: m.from.clone(),
                     reply_to: m.reply_to.clone(),
                     body: m.body.clone(),
-                    artifacts: Vec::new(),
+                    artifacts: m.artifacts,
                     received_at: telos::rfc3339(m.sent_at),
                 };
                 if hub.publish(RnEventKind::Message, json!(inbound)) > 0 {
@@ -924,6 +924,7 @@ mod tests {
         assert_eq!((inbound.body.as_str(), inbound.reply_to.as_deref()), ("ack", Some("m-1")));
         assert_eq!(inbound.sender.as_ref(), Some(&mailbox.endpoint));
         assert_eq!(inbound.sender_address, review.address);
+        assert!(inbound.artifacts.is_empty());
         let reply = d.inner.lock().unwrap().store.receipt(&reply_id).unwrap().unwrap();
         assert_eq!(reply.status, telos::Status::Delivered);
         // Sessions come and go as presence.
@@ -932,6 +933,27 @@ mod tests {
             g.live.remove("cli:review");
         }
         c.event("presence", |p| p["endpoint"]["nativeSessionId"] == "review" && p["presence"] == "offline").await;
+    }
+
+    #[tokio::test]
+    async fn core_mailbox_events_keep_the_envelopes_artifact_versions() {
+        // §12.2 COMM-10: use separate connections so a notification cannot
+        // be consumed while the sending connection is reading its reply.
+        let r = rig().await;
+        let mut listener = connect(&r).await;
+        listener.hello(&r.token).await;
+        listener.call("messages.subscribe", json!({})).await;
+        let mut sender = connect(&r).await;
+        let core =
+            serde_json::from_value::<RnHelloResult>(sender.hello(&r.token).await["result"].clone()).unwrap().endpoint;
+        let mut message = envelope("refs", &core, &core);
+        message["artifacts"] = json!([{"artifactId":"report","versionId":"v2"}]);
+        let sent = sender.call("messages.send", message.clone()).await;
+        assert_eq!(sent["result"]["messageId"], "refs");
+        let event = listener.event("message", |p| p["messageId"] == "refs").await;
+        let inbound: InboundMessage = serde_json::from_value(event.payload).unwrap();
+        assert_eq!(json!(inbound.artifacts), message["artifacts"]);
+        assert_eq!(inbound.body, message["body"]);
     }
 
     #[tokio::test]

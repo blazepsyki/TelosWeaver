@@ -702,6 +702,7 @@ mod tests {
             notify: false,
             sent_at: 0,
             approval: None,
+            artifacts: Vec::new(),
             files: Vec::new(),
         };
         d.inner.lock().unwrap().store.insert(&mut m, false).unwrap();
@@ -1153,6 +1154,7 @@ mod tests {
             notify: false,
             sent_at: 0,
             approval: None,
+            artifacts: Vec::new(),
             files: Vec::new(),
         };
         let (state, note) = d.receive(bob.public(), from_bob(&h1, "api-claude")).unwrap();

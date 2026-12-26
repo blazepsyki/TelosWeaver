@@ -261,6 +261,7 @@ impl Daemon {
             notify: false,
             sent_at: util::now_ms(),
             approval: None,
+            artifacts: Vec::new(),
             files: Vec::new(),
         };
         if let Err(e) = g.store.insert(&mut msg, false) {
@@ -548,6 +549,7 @@ mod tests {
             notify: false,
             sent_at: 0,
             approval: None,
+            artifacts: Vec::new(),
             files: Vec::new(),
         };
         let a = d.approval(&request, true, "deploy?".into(), "may I deploy?".into(), "");

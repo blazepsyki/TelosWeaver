@@ -214,6 +214,7 @@ impl Daemon {
                     notify: true,
                     sent_at: now,
                     approval: None,
+                    artifacts: Vec::new(),
                     files: Vec::new(),
                 };
                 let (sent, note) = self.notify(&msg);
@@ -249,6 +250,7 @@ impl Daemon {
                     notify,
                     sent_at: now,
                     approval: approval.clone(),
+                    artifacts: Vec::new(),
                     files: files.clone(),
                 };
                 res.ids.push(msg.id.clone());
@@ -912,6 +914,8 @@ fn clean(m: Message) -> Result<Message> {
         from_repo: m.from_repo.as_deref().and_then(|s| tidy(s, "-_./", 100)),
         via: m.via.as_deref().and_then(|s| tidy(s, "-_./:*@", 100)),
         reply_to: m.reply_to.as_deref().and_then(|s| tidy(s, "", 40)),
+        // §12.2 COMM-10: a remote peer cannot assert local project references.
+        artifacts: Vec::new(),
         files: files::check(m.files)?,
         ..m
     })
@@ -1091,6 +1095,7 @@ mod tests {
             notify: false,
             sent_at: 0,
             approval: None,
+            artifacts: Vec::new(),
             files: Vec::new(),
         };
         let (state, note) = d.receive(bob.public(), msg).unwrap();
@@ -1121,6 +1126,7 @@ mod tests {
             notify: false,
             sent_at: 0,
             approval: None,
+            artifacts: Vec::new(),
             files: Vec::new(),
         };
         d.receive(bob.public(), msg).unwrap();
@@ -1258,10 +1264,13 @@ mod tests {
             notify: false,
             sent_at: 0,
             approval: None,
+            artifacts: Vec::new(),
             files: Vec::new(),
         };
         let id = Ulid::generate().to_string();
-        assert!(clean(msg(&id)).is_ok());
+        let mut peer = msg(&id);
+        peer.artifacts.push(telos_schema::ArtifactVersionRef { artifact_id: "local".into(), version_id: "v1".into() });
+        assert!(clean(peer).unwrap().artifacts.is_empty());
         for bad in [id.to_lowercase(), "CON".into(), "01ALICEMSG".into(), format!("{id}0"), String::new()] {
             assert!(clean(msg(&bad)).is_err(), "{bad}");
         }
@@ -1320,6 +1329,7 @@ mod tests {
             notify: false,
             sent_at: 0,
             approval: None,
+            artifacts: Vec::new(),
             files: vec![Attachment { name: "app.toml".into(), content: content.into(), path: None }],
         };
         // An engine that takes files gets them as they are.
