@@ -74,7 +74,7 @@
 - **Core 측 Stub 반영(정직한 상태 표시):** 현재 Phase 1 Core(`PH1-MCP/README.md` §3)에서 `interventions.list`는 빈 목록, `interventions.answer`와 `rn.send`는 `unsupported_method`, `rn.status`는 `available: false`를 반환합니다. Extension은 이를 성공·지원으로 위장하지 않고 `unavailable` 및 `unsupported_method` 안내로 그대로 표시합니다.
 - **Task 결과·Diff 요약 필드:** `tasks.inspect`의 `results`·`diffs`는 현재 Core가 빈 배열로 반환합니다. Diff는 `artifacts` 목록의 `workspace-diff` 산출물로 열어 확인합니다.
 - **실제 모델 호출 미수행:** 실 Core 연동 시험(`test:core`)과 Extension Host 시험(`test:host`)에서는 `plans.create`·`plans.message`를 호출하지 않았습니다(실제 Provider·모델 호출 없음). Plan·Task·Journal·Artifact·개입 흐름은 로컬 Fake API `1.0` 서버 단위 시험으로 검증했습니다.
-- **Linux 및 Remote SSH 미검증:** Windows 로컬(`Psyki-HOME`)에서만 실행 검증했습니다. Linux(`Psyki-NAS`) 실 Core 시험과 VS Code Remote SSH UI 확인은 통합 담당 및 사용자 확인 범위로 남아 있습니다(OD-20·23).
+- **Remote SSH 미검증:** Linux(`Psyki-NAS`)의 `npm test`·`npm run test:core`는 통합 담당이 실행했습니다(§4). VS Code Remote SSH UI 확인은 사용자 확인 범위로 남아 있습니다(OD-23).
 
 ## 4. 시험
 
@@ -90,6 +90,8 @@
 | `TELOS_CORE_EXECUTABLE=... npm run test:core` (`extension/`) | 2026-12-27 | Windows 11 x64 / Psyki-HOME | 실 Phase 1 Core(API `1.0`) 시작·인증·오류·Stub·Journal·재연결 통과 | 1개 통과(4.45초). PID 3516 준비 4,030ms, API `1.0` `client` 범위, `health=ok`(`persistence`·`scheduler`·`task-mcp`·`provider:claude`·`provider:codex`·`provider:agy` 모두 `ok`), `rn.available=false`, `not_found`/`forbidden`/`unsupported_method`/`unsupported_protocol_version`/`journal.subscribe`·재연결·연결 유실 상태 초기화 통과 | 0 | 실 Core 연동 시험(격리된 임시 프로젝트·`LOCALAPPDATA`·`APPDATA`, 모델 호출 없음) |
 | `TELOS_CORE_EXECUTABLE=... TELOS_VSCODE_EXECUTABLE=... npm run test:host` (`extension/`) | 2026-12-27 | Windows 11 x64 / Psyki-HOME | 실 VS Code Extension Host에서 Phase 1 Core 연결·분리·생존 통과 | 1개 통과(종료 0, 7개 확인 항목 통과, PID 13508, `coreSurvivedHostExit=true`, 결과 `C:\Users\PSYKI-~1\AppData\Local\Temp\telos-ext-host-5YVvfU\result.json`) | 0 | VS Code Extension Host 시험(격리된 프로필·확장·`LOCALAPPDATA`·`APPDATA`, 모델 호출 없음) |
 | `git diff --check` | 2026-12-27 | Windows 11 x64 / Psyki-HOME | 공백·줄바꿈 오류 없음 | 통과(출력 없음) | 0 | 정적 확인 |
+| `npm test`, `TELOS_CORE_EXECUTABLE=... npm run test:core` (통합 담당 실행, `1ae6e57`) | 2026-12-27 | Linux x64 / Psyki-NAS | 단위 시험과 실 Phase 1 Core(Unix Socket) 통과 | 단위 43개 통과, 실패 0개. 실 Core 1개 통과: PID 349601 준비 5,984ms, API `1.0` `client` 범위, health `ok`(세 Provider 포함), `rn.available=false`, 오류·Stub·Journal·재연결 통과 | 0 | 단위·실 Core 연동(모델 호출 없음) |
+| Windows `npm test`·`test:core`·`test:host` 재실행(통합 담당) | 2026-12-27 | Windows 11 x64 / Psyki-HOME | 같은 결과 | 단위 43개, 실 Core 1개, Extension Host 1개 통과. Host 시험 뒤 남은 Core 프로세스 없음 | 0 | 검토 재현 |
 
 > 참고: Windows 표준 Sandbox 안에서는 `telos-weaver`의 사용자 전용 Named Pipe ACL(`D:P(A;;GA;;;<user_sid>)`)과 Electron 중첩 Sandbox 제한 때문에 `test:core`·`test:host`가 차단되어 Sandbox 밖에서 실행했습니다. 격리된 임시 프로젝트·임시 `LOCALAPPDATA`/`APPDATA`·임시 VS Code 프로필만 사용했으며 시험 종료 시 시작한 Core PID를 정리했습니다.
 
