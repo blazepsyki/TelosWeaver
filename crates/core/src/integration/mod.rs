@@ -9,11 +9,13 @@
 //! - [`RnService`]: 운영자 정책의 RN Fork를 프로젝트별 상태 폴더로 띄우고 연결하며 `core.health`의 `rn`으로 알립니다
 //!   (Spec v1.5.1 §12.3·§12.5, PH0-RN-07).
 
+mod daemon;
 mod phase1;
 mod policy;
 mod rn;
 mod tracked;
 
+pub use daemon::{DaemonOptions, Phase1Daemon, plan_settings};
 pub use phase1::{Phase1Core, Phase1Options, phase1_adapters};
 pub use policy::{
     AgyDataDir, AgyLauncher, AgyPolicy, ClaudeLauncher, ClaudePolicy, CodexLauncher, CodexPolicy,

@@ -17,7 +17,7 @@ use telos_adapters::{
     codex::{CodexApprovals, CodexLaunch, CodexLaunchResolver, CodexSandbox},
 };
 use telos_schema::{
-    CapabilityState, CliDiscovery, FailureKind, RunContext, TaskSpec, capability_keys,
+    AgentStatus, CapabilityState, CliDiscovery, FailureKind, RunContext, TaskSpec, capability_keys,
 };
 
 use crate::context::{ProviderCatalog, ProviderFacts};
@@ -212,6 +212,8 @@ impl AgyLaunchResolver for BoardAgyLauncher {
 #[derive(Debug, Default)]
 pub struct AdapterCatalog {
     facts: HashMap<(String, String), ProviderFacts>,
+    /// Task MCP `get_agent_status`가 돌려주는 감지 결과 (§9.2)
+    agents: Vec<AgentStatus>,
 }
 
 impl AdapterCatalog {
@@ -222,6 +224,7 @@ impl AdapterCatalog {
         discoveries: &[CliDiscovery],
     ) -> Self {
         let mut facts = HashMap::new();
+        let mut agents = Vec::new();
         for adapter in adapters {
             let Ok(capabilities) = adapter.detect(host_id).await else {
                 continue;
@@ -241,6 +244,12 @@ impl AdapterCatalog {
                 .map(|(k, _)| k.clone())
                 .collect();
             tools.sort();
+            agents.push(AgentStatus {
+                provider: adapter.id().to_owned(),
+                host_id: host_id.to_owned(),
+                cli_version: cli.map(|c| c.cli_version.clone()).unwrap_or_default(),
+                capabilities: capabilities.clone(),
+            });
             facts.insert(
                 (adapter.id().to_owned(), host_id.to_owned()),
                 ProviderFacts {
@@ -252,7 +261,11 @@ impl AdapterCatalog {
                 },
             );
         }
-        Self { facts }
+        Self { facts, agents }
+    }
+
+    pub fn agents(&self) -> Vec<AgentStatus> {
+        self.agents.clone()
     }
 
     pub fn insert(&mut self, provider: &str, host_id: &str, facts: ProviderFacts) {

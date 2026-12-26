@@ -31,6 +31,7 @@ pub const PLAN: &str = "plan-host";
 /// - `write <path> <text>`: 실행 폴더에 파일을 쓰고 정상 종료
 /// - `quiet`: 파일 없이 정상 종료
 /// - `hold`: 취소될 때까지 기다린 뒤 취소 종료
+/// - `wait`: [`Fake::release`]를 부를 때까지 기다린 뒤 정상 종료
 /// - `gap`: 순서 번호가 빠진 이벤트
 /// - 마스터 Run(`role: master`): `replies`에서 꺼낸 글을 답합니다.
 pub struct Fake {
@@ -56,6 +57,12 @@ impl Fake {
     }
     pub fn plans(&self) -> Vec<LaunchPlan> {
         self.plans.lock().unwrap().clone()
+    }
+    /// `wait` Run을 정상 종료시킵니다.
+    pub fn release(&self, run_id: &str) {
+        if let Some((_, signal)) = self.runs.lock().unwrap().get(run_id) {
+            signal.send_replace(true);
+        }
     }
 }
 
@@ -160,7 +167,11 @@ impl AgentAdapter for Fake {
         let id = id.to_owned();
         let (mode, cancel) = self.runs.lock().unwrap().get(&id).unwrap().clone();
         async move {
-            let events = if mode == "hold" {
+            let events = if mode == "wait" {
+                let mut released = cancel.subscribe();
+                let _ = released.wait_for(|v| *v).await;
+                finished(&id, TurnStatus::Completed, ProcessTermination::Exited)
+            } else if mode == "hold" {
                 let mut cancelled = cancel.subscribe();
                 let _ = cancelled.wait_for(|v| *v).await;
                 finished(
@@ -315,10 +326,55 @@ impl Core {
         }
     }
 
+    /// Task MCP 자격 발급을 켠 Core를 만듭니다. 자격 파일은 `<dir>/state/task-mcp`에 둡니다.
+    pub async fn with_task_mcp(name: &str) -> Self {
+        let dir = TempDir::new(&format!("host-{name}"));
+        let project = dir.root.join("project");
+        std::fs::create_dir_all(&project).unwrap();
+        write(&user_config_path(&dir.root.join("host")), SETTINGS);
+        let mcp = telos_core::mcp::CoreTaskMcpConfig {
+            credential_dir: dir.root.join("state").join("task-mcp"),
+            command: "telos-weaver".into(),
+        };
+        let (fake, core) = Self::open_with(&dir, &project, None, Some(mcp)).await;
+        core.store
+            .apply(WriteBatch::new(vec![StateWrite::Plan {
+                plan: Plan {
+                    id: PLAN.into(),
+                    project_id: fixtures::PROJECT_ID.into(),
+                    revision: 1,
+                    goal: "goal".into(),
+                    constraints: vec![],
+                    status: PlanStatus::Active,
+                    controller_epoch: 1,
+                    master_task_id: "master".into(),
+                    created_at: support::AT.into(),
+                    updated_at: support::AT.into(),
+                },
+                expected_version: None,
+            }]))
+            .unwrap();
+        Self {
+            dir,
+            project,
+            fake,
+            core,
+        }
+    }
+
     pub async fn open(
         dir: &TempDir,
         project: &std::path::Path,
         settings: Option<Arc<dyn ConfigService>>,
+    ) -> (Arc<Fake>, Phase1Core) {
+        Self::open_with(dir, project, settings, None).await
+    }
+
+    pub async fn open_with(
+        dir: &TempDir,
+        project: &std::path::Path,
+        settings: Option<Arc<dyn ConfigService>>,
+        task_mcp: Option<telos_core::mcp::CoreTaskMcpConfig>,
     ) -> (Arc<Fake>, Phase1Core) {
         let board = Arc::new(LaunchBoard::default());
         let fake = Fake::new(board.clone());
@@ -332,6 +388,7 @@ impl Core {
             discoveries: vec![],
             board,
             settings,
+            task_mcp,
         })
         .await
         .unwrap();

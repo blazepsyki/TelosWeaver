@@ -1,5 +1,8 @@
-use super::security::{self, Credentials};
-use crate::execution::{ExecutionSupervisor, api_error, new_id};
+use super::{
+    backend::{ApiBackend, IntoApiBackend, invalid_params, serialized},
+    security::{self, Credentials},
+};
+use crate::execution::{api_error, new_id};
 use futures::StreamExt;
 use serde_json::{Value, json};
 use std::{
@@ -43,10 +46,8 @@ pub struct ApiServer {
     task: Option<JoinHandle<io::Result<()>>>,
 }
 impl ApiServer {
-    pub async fn start(
-        config: ApiServerConfig,
-        execution: Arc<ExecutionSupervisor>,
-    ) -> io::Result<Self> {
+    pub async fn start(config: ApiServerConfig, backend: impl IntoApiBackend) -> io::Result<Self> {
+        let backend = backend.into_backend();
         let project = config.project_root.canonicalize()?;
         let canonical = project
             .to_str()
@@ -62,7 +63,7 @@ impl ApiServer {
         let credentials = Arc::new(Credentials::create(&state, &project)?);
         let token_path = credentials.token_path.clone();
         let (stop, receiver) = watch::channel(false);
-        let task = tokio::spawn(serve(listener, credentials, execution, receiver));
+        let task = tokio::spawn(serve(listener, credentials, backend, receiver));
         Ok(Self {
             endpoint,
             token_path,
@@ -125,7 +126,7 @@ async fn stopped(receiver: &mut watch::Receiver<bool>) {
 async fn serve(
     mut listener: Listener,
     credentials: Arc<Credentials>,
-    execution: Arc<ExecutionSupervisor>,
+    backend: Arc<dyn ApiBackend>,
     mut stop: watch::Receiver<bool>,
 ) -> io::Result<()> {
     let mut clients = JoinSet::new();
@@ -135,7 +136,7 @@ async fn serve(
             Some(_) = clients.join_next(), if !clients.is_empty() => {},
             accepted = listener.accept(), if clients.len() < 32 => {
                 let stream = accepted?;
-                clients.spawn(connection(stream, credentials.clone(), execution.clone(), stop.clone()));
+                clients.spawn(connection(stream, credentials.clone(), backend.clone(), stop.clone()));
             }
         }
     }
@@ -174,9 +175,9 @@ async fn read_frame<R: AsyncBufRead + Unpin>(
         }
     }
 }
-fn response(id: String, result: Result<Value, ApiError>) -> String {
+fn response(version: &'static str, id: String, result: Result<Value, ApiError>) -> String {
     let response = ApiResponse {
-        protocol_version: API_PROTOCOL_VERSION.into(),
+        protocol_version: version.into(),
         request_id: id,
         outcome: match result {
             Ok(value) => ApiOutcome::Result(value),
@@ -185,7 +186,7 @@ fn response(id: String, result: Result<Value, ApiError>) -> String {
     };
     encode_frame(&response).unwrap_or_else(|_| {
         encode_frame(&ApiResponse {
-            protocol_version: API_PROTOCOL_VERSION.into(),
+            protocol_version: version.into(),
             request_id: String::new(),
             outcome: ApiOutcome::Error(api_error(
                 ApiErrorCode::FrameTooLarge,
@@ -195,20 +196,17 @@ fn response(id: String, result: Result<Value, ApiError>) -> String {
         .unwrap()
     })
 }
-fn notification(method: ApiNotificationMethod, params: Value) -> Result<String, ApiError> {
+fn notification(
+    version: &'static str,
+    method: ApiNotificationMethod,
+    params: Value,
+) -> Result<String, ApiError> {
     encode_frame(&ApiNotification {
-        protocol_version: API_PROTOCOL_VERSION.into(),
+        protocol_version: version.into(),
         method,
         params,
     })
     .map_err(|_| api_error(ApiErrorCode::FrameTooLarge, "event exceeds the frame limit"))
-}
-fn invalid_params() -> ApiError {
-    api_error(ApiErrorCode::InvalidRequest, "invalid method parameters")
-}
-fn serialized<T: serde::Serialize>(value: T) -> Result<Value, ApiError> {
-    serde_json::to_value(value)
-        .map_err(|_| api_error(ApiErrorCode::Internal, "response serialization failed"))
 }
 
 struct Subscription {
@@ -227,12 +225,87 @@ impl Drop for ConnectionWriter {
     }
 }
 
+/// Phase 1 구독이 한 알림을 보내려고 기다리는 최대 시간입니다.
+const SLOW_CONSUMER: Duration = Duration::from_secs(5);
+
+/// 구독 하나를 전달하는 작업을 만듭니다. `frame`은 항목을 알림 Frame과 순서로 바꿉니다.
+fn forward<T: Send + 'static>(
+    mut items: futures::stream::BoxStream<'static, Result<T, ApiError>>,
+    frame: impl Fn(&str, T) -> Result<(String, u64), ApiError> + Send + 'static,
+    version: &'static str,
+    subscription_id: String,
+    after: u64,
+    sender: mpsc::Sender<String>,
+    fatal: watch::Sender<bool>,
+) -> Subscription {
+    let last_sequence = Arc::new(AtomicU64::new(after));
+    let last = last_sequence.clone();
+    let task = tokio::spawn(async move {
+        let mut reason = SubscriptionCloseReason::RunFinished;
+        while let Some(item) = items.next().await {
+            let next = item.and_then(|item| frame(&subscription_id, item));
+            let (text, sequence) = match next {
+                Ok(next) => next,
+                Err(_) => {
+                    reason = SubscriptionCloseReason::EventsUnavailable;
+                    break;
+                }
+            };
+            // Phase 1은 저장된 기록을 처음부터 다시 보낼 수 있으므로 잠시 기다려 보냅니다.
+            // Phase 0은 메모리 버퍼라 기다리지 않고 느린 구독자로 끊습니다 (§15.1).
+            let sent = if version == API_PROTOCOL_VERSION {
+                sender.try_send(text).is_ok()
+            } else {
+                matches!(
+                    tokio::time::timeout(SLOW_CONSUMER, sender.send(text)).await,
+                    Ok(Ok(()))
+                )
+            };
+            if !sent {
+                reason = SubscriptionCloseReason::SlowConsumer;
+                break;
+            }
+            last.store(sequence, Ordering::Release);
+        }
+        let close = notification(
+            version,
+            ApiNotificationMethod::SubscriptionClosed,
+            json!(SubscriptionClosedParams {
+                subscription_id,
+                reason,
+                last_sequence: last.load(Ordering::Acquire)
+            }),
+        );
+        if let Ok(frame) = close
+            && !matches!(
+                tokio::time::timeout(Duration::from_millis(100), sender.send(frame)).await,
+                Ok(Ok(()))
+            )
+        {
+            fatal.send_replace(true);
+        }
+    });
+    Subscription {
+        task,
+        last_sequence,
+    }
+}
+
+/// 연결 범위가 이 메서드를 허용하는지 봅니다. Task MCP 자격은 `tasks.tool`만 부릅니다 (§9.2, §17).
+fn permitted(scope: &ConnectionScope, method: &ApiMethod) -> bool {
+    match scope {
+        ConnectionScope::TaskMcp { .. } => matches!(method, ApiMethod::TasksTool),
+        ConnectionScope::Client => !matches!(method, ApiMethod::TasksTool),
+    }
+}
+
 async fn connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
     stream: S,
     credentials: Arc<Credentials>,
-    execution: Arc<ExecutionSupervisor>,
+    backend: Arc<dyn ApiBackend>,
     mut stop: watch::Receiver<bool>,
 ) {
+    let version = backend.protocol_version();
     let (read, mut write) = tokio::io::split(stream);
     let mut reader = BufReader::new(read);
     let (output, mut outgoing) = mpsc::channel::<String>(8);
@@ -251,14 +324,14 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
         }
         let _ = write.shutdown().await;
     }));
-    let mut authenticated = false;
+    let mut scope: Option<ConnectionScope> = None;
     let mut subscriptions: HashMap<String, Subscription> = HashMap::new();
     loop {
         let frame = tokio::select! {
             _ = stopped(&mut stop) => break,
             _ = stopped(&mut failed) => break,
             frame = async {
-                if authenticated {read_frame(&mut reader).await}
+                if scope.is_some() {read_frame(&mut reader).await}
                 else {tokio::time::timeout(Duration::from_secs(10),read_frame(&mut reader)).await.unwrap_or(Err(ReadFrameError::Io))}
             } => frame,
         };
@@ -273,6 +346,7 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 };
                 let _ = output
                     .send(response(
+                        version,
                         String::new(),
                         Err(api_error(code, "invalid NDJSON frame")),
                     ))
@@ -285,6 +359,7 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
             Err(_) => {
                 if output
                     .send(response(
+                        version,
                         String::new(),
                         Err(api_error(
                             ApiErrorCode::InvalidRequest,
@@ -311,13 +386,12 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                 ApiErrorCode::InvalidRequest,
                 "invalid request ID",
             ))
-        } else if value.get("protocolVersion").and_then(Value::as_str) != Some(API_PROTOCOL_VERSION)
-        {
+        } else if value.get("protocolVersion").and_then(Value::as_str) != Some(version) {
             Err(api_error(
                 ApiErrorCode::UnsupportedProtocolVersion,
                 "unsupported protocol version",
             ))
-        } else if !authenticated && method != Some("core.hello") {
+        } else if scope.is_none() && method != Some("core.hello") {
             Err(api_error(
                 ApiErrorCode::Unauthenticated,
                 "core.hello is required",
@@ -336,79 +410,73 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                     },
                     "unknown method or invalid request",
                 )),
-                Ok(request) => match request.method {
-                    ApiMethod::Hello if authenticated => Err(api_error(
+                Ok(request) => match (request.method, scope.clone()) {
+                    (ApiMethod::Hello, Some(_)) => Err(api_error(
                         ApiErrorCode::Conflict,
                         "connection is already authenticated",
                     )),
-                    ApiMethod::Hello => {
-                        match serde_json::from_value::<HelloParams>(request.params) {
-                            Ok(params) if credentials.authenticates(params.token.expose()) => {
-                                authenticated = true;
-                                new_id("connection").and_then(|connection_id| {
-                                    serialized(HelloResult {
-                                        server_version: env!("CARGO_PKG_VERSION").into(),
-                                        protocol_version: API_PROTOCOL_VERSION.into(),
-                                        project_id: execution.project_id().into(),
-                                        host_id: execution.host_id().into(),
-                                        connection_id,
-                                        // Phase 1 H0: Run 범위 자격 구분은 PH1-HOST가 구현합니다.
-                                        scope: None,
-                                    })
-                                })
-                            }
-                            _ => Err(api_error(
+                    (ApiMethod::Hello, None) => {
+                        let granted = serde_json::from_value::<HelloParams>(request.params)
+                            .ok()
+                            .and_then(|params| {
+                                let token = params.token.expose();
+                                if credentials.authenticates(token) {
+                                    Some(ConnectionScope::Client)
+                                } else {
+                                    backend
+                                        .task_mcp_run(token)
+                                        .map(|run_id| ConnectionScope::TaskMcp { run_id })
+                                }
+                            });
+                        match granted {
+                            Some(granted) => new_id("connection").and_then(|connection_id| {
+                                let result = serialized(HelloResult {
+                                    server_version: env!("CARGO_PKG_VERSION").into(),
+                                    protocol_version: version.into(),
+                                    project_id: backend.project_id().into(),
+                                    host_id: backend.host_id().into(),
+                                    connection_id,
+                                    // Phase 0 Client는 범위를 받지 않습니다(이전 응답과 같게).
+                                    scope: (version != API_PROTOCOL_VERSION)
+                                        .then(|| granted.clone()),
+                                });
+                                scope = Some(granted);
+                                result
+                            }),
+                            None => Err(api_error(
                                 ApiErrorCode::Unauthenticated,
                                 "authentication failed",
                             )),
                         }
                     }
-                    ApiMethod::Health => {
-                        if request.params == json!({}) {
-                            serialized(execution.health())
-                        } else {
-                            Err(invalid_params())
-                        }
+                    (method, Some(current)) if !permitted(&current, &method) => Err(api_error(
+                        ApiErrorCode::Forbidden,
+                        "method is outside the connection scope",
+                    )),
+                    (ApiMethod::RunsSubscribe | ApiMethod::JournalSubscribe, _)
+                        if {
+                            subscriptions.retain(|_, s| !s.task.is_finished());
+                            subscriptions.len() >= 32
+                        } =>
+                    {
+                        Err(api_error(
+                            ApiErrorCode::Unavailable,
+                            "subscription limit reached",
+                        ))
                     }
-                    ApiMethod::RunsStart => {
-                        match serde_json::from_value::<RunsStartParams>(request.params) {
-                            Ok(params) => {
-                                tokio::select! {_ = stopped(&mut stop) => break, result = execution.start(params) => result.and_then(serialized)}
-                            }
-                            Err(_) => Err(invalid_params()),
-                        }
-                    }
-                    ApiMethod::RunsInspect => {
-                        match serde_json::from_value::<RunRef>(request.params) {
-                            Ok(params) => execution.inspect(&params.run_id).and_then(serialized),
-                            Err(_) => Err(invalid_params()),
-                        }
-                    }
-                    ApiMethod::RunsCancel => {
-                        match serde_json::from_value::<RunsCancelParams>(request.params) {
-                            Ok(params) => {
-                                tokio::select! {_ = stopped(&mut stop) => break, result = execution.cancel(&params.run_id) => result.and_then(serialized)}
-                            }
-                            Err(_) => Err(invalid_params()),
-                        }
-                    }
-                    ApiMethod::RunsSubscribe => {
-                        subscriptions.retain(|_, subscription| !subscription.task.is_finished());
+                    (ApiMethod::RunsSubscribe, _) => {
                         match serde_json::from_value::<RunsSubscribeParams>(request.params) {
                             Err(_) => Err(invalid_params()),
-                            Ok(_) if subscriptions.len() >= 32 => Err(api_error(
-                                ApiErrorCode::Unavailable,
-                                "subscription limit reached",
-                            )),
-                            Ok(params) => match execution
-                                .subscribe(&params.run_id, params.after_sequence)
+                            Ok(params) => match backend
+                                .subscribe_run(&params.run_id, params.after_sequence)
                                 .and_then(|stream| new_id("subscription").map(|id| (id, stream)))
                             {
                                 Err(error) => Err(error),
-                                Ok((subscription_id, mut events)) => {
+                                Ok((subscription_id, events)) => {
                                     // Queue the acknowledgement before any event, including an immediate replay.
                                     if output
                                         .send(response(
+                                            version,
                                             id.clone(),
                                             serialized(RunsSubscribeResult {
                                                 subscription_id: subscription_id.clone(),
@@ -419,78 +487,83 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                                     {
                                         break;
                                     }
-                                    let sender = output.clone();
-                                    let fatal = broken.clone();
-                                    let notification_id = subscription_id.clone();
-                                    let last_sequence =
-                                        Arc::new(AtomicU64::new(params.after_sequence));
-                                    let last = last_sequence.clone();
-                                    let task = tokio::spawn(async move {
-                                        let mut reason = SubscriptionCloseReason::RunFinished;
-                                        while let Some(event) = events.next().await {
-                                            let event = match event {
-                                                Ok(event) => event,
-                                                Err(_) => {
-                                                    reason =
-                                                        SubscriptionCloseReason::EventsUnavailable;
-                                                    break;
-                                                }
-                                            };
+                                    let subscription = forward(
+                                        events,
+                                        move |subscription_id, event| {
                                             let sequence = event.sequence;
-                                            let frame = match notification(
+                                            notification(
+                                                version,
                                                 ApiNotificationMethod::RunEvent,
                                                 json!(RunEventParams {
-                                                    subscription_id: notification_id.clone(),
+                                                    subscription_id: subscription_id.into(),
                                                     event
                                                 }),
-                                            ) {
-                                                Ok(frame) => frame,
-                                                Err(_) => {
-                                                    reason =
-                                                        SubscriptionCloseReason::EventsUnavailable;
-                                                    break;
-                                                }
-                                            };
-                                            if sender.try_send(frame).is_err() {
-                                                reason = SubscriptionCloseReason::SlowConsumer;
-                                                break;
-                                            }
-                                            last.store(sequence, Ordering::Release);
-                                        }
-                                        let close = notification(
-                                            ApiNotificationMethod::SubscriptionClosed,
-                                            json!(SubscriptionClosedParams {
-                                                subscription_id: notification_id,
-                                                reason,
-                                                last_sequence: last.load(Ordering::Acquire)
-                                            }),
-                                        );
-                                        if let Ok(frame) = close
-                                            && !matches!(
-                                                tokio::time::timeout(
-                                                    Duration::from_millis(100),
-                                                    sender.send(frame)
-                                                )
-                                                .await,
-                                                Ok(Ok(()))
                                             )
-                                        {
-                                            fatal.send_replace(true);
-                                        }
-                                    });
-                                    subscriptions.insert(
-                                        subscription_id,
-                                        Subscription {
-                                            task,
-                                            last_sequence,
+                                            .map(|frame| (frame, sequence))
                                         },
+                                        version,
+                                        subscription_id.clone(),
+                                        params.after_sequence,
+                                        output.clone(),
+                                        broken.clone(),
                                     );
+                                    subscriptions.insert(subscription_id, subscription);
                                     continue;
                                 }
                             },
                         }
                     }
-                    ApiMethod::RunsUnsubscribe => {
+                    (ApiMethod::JournalSubscribe, _) => {
+                        match serde_json::from_value::<JournalSubscribeParams>(request.params) {
+                            Err(_) => Err(invalid_params()),
+                            Ok(params) => {
+                                let after = params.after_sequence;
+                                match backend.subscribe_journal(params).and_then(|stream| {
+                                    new_id("subscription").map(|id| (id, stream))
+                                }) {
+                                    Err(error) => Err(error),
+                                    Ok((subscription_id, entries)) => {
+                                        if output
+                                            .send(response(
+                                                version,
+                                                id.clone(),
+                                                serialized(JournalSubscribeResult {
+                                                    subscription_id: subscription_id.clone(),
+                                                }),
+                                            ))
+                                            .await
+                                            .is_err()
+                                        {
+                                            break;
+                                        }
+                                        let subscription = forward(
+                                            entries,
+                                            move |subscription_id, entry| {
+                                                let sequence = entry.sequence;
+                                                notification(
+                                                    version,
+                                                    ApiNotificationMethod::JournalEntry,
+                                                    json!(JournalEntryParams {
+                                                        subscription_id: subscription_id.into(),
+                                                        entry
+                                                    }),
+                                                )
+                                                .map(|frame| (frame, sequence))
+                                            },
+                                            version,
+                                            subscription_id.clone(),
+                                            after,
+                                            output.clone(),
+                                            broken.clone(),
+                                        );
+                                        subscriptions.insert(subscription_id, subscription);
+                                        continue;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                    (ApiMethod::RunsUnsubscribe | ApiMethod::JournalUnsubscribe, _) => {
                         match serde_json::from_value::<SubscriptionRef>(request.params) {
                             Err(_) => Err(invalid_params()),
                             Ok(params) => match subscriptions.remove(&params.subscription_id) {
@@ -501,6 +574,7 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                                     subscription.task.abort();
                                     let _ = (&mut subscription.task).await;
                                     if let Ok(frame) = notification(
+                                        version,
                                         ApiNotificationMethod::SubscriptionClosed,
                                         json!(SubscriptionClosedParams {
                                             subscription_id: params.subscription_id,
@@ -518,15 +592,17 @@ async fn connection<S: AsyncRead + AsyncWrite + Unpin + Send + 'static>(
                             },
                         }
                     }
-                    // Phase 1 H0: 계약만 정했고 PH1-HOST가 구현합니다.
-                    _ => Err(api_error(
-                        ApiErrorCode::UnsupportedMethod,
-                        "method is not implemented yet",
+                    (method, Some(current)) => {
+                        tokio::select! {_ = stopped(&mut stop) => break, result = backend.call(&current, method, request.params) => result}
+                    }
+                    (_, None) => Err(api_error(
+                        ApiErrorCode::Unauthenticated,
+                        "core.hello is required",
                     )),
                 },
             }
         };
-        if output.send(response(id, result)).await.is_err() {
+        if output.send(response(version, id, result)).await.is_err() {
             break;
         }
     }

@@ -21,3 +21,10 @@ pub trait TaskMcpService: Send + Sync {
         input: serde_json::Value,
     ) -> Result<serde_json::Value, TaskToolError>;
 }
+
+mod core;
+pub use self::core::{
+    AgentDirectory, CoreTaskMcp, CoreTaskMcpConfig, REPORT_OUTPUT_NAME, TASK_MCP_SERVER_NAME,
+    TASK_MCP_SUBCOMMAND, TaskMcpCredential,
+};
+pub mod stdio;

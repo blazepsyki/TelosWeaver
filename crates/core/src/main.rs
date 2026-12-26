@@ -1,7 +1,8 @@
-//! TelosWeaver Core Daemon 진입점 (REQ-011, G1).
+//! TelosWeaver Core Daemon 진입점 (REQ-011, G1, Phase 1 H0 D13).
 //!
-//! `--policy <file>`이 없으면 Local API의 인증·Health만 제공하고 Run을 허용하지 않습니다.
-//! 있으면 운영자 설정으로 Run을 승인하고 탐지한 Provider CLI로 실행합니다 (`telos_core::integration`).
+//! - `serve`: Phase 1 Core(저장소·Scheduler·마스터·Task MCP, Local API `1.0`)를 엽니다.
+//! - `serve --policy <file>`: Phase 0 운영자 정책으로 직접 Run을 실행합니다(Local API `0.2`, Phase 0 기준선 시험용).
+//! - `task-mcp`: Provider가 띄우는 stdio Task MCP 서버입니다. 자격 파일 경로를 환경 변수로 받습니다 (§9.2).
 use std::{collections::HashMap, path::PathBuf, process::ExitCode, time::Duration};
 use telos_core::{
     api::{ApiServer, ApiServerConfig},
@@ -9,7 +10,7 @@ use telos_core::{
 };
 use telos_schema::CliDiscoveryOutcome;
 
-const USAGE: &str = "usage: telos-weaver serve --project-root <path> --project-id <id> --host-id <id> [--policy <file>]";
+const USAGE: &str = "usage: telos-weaver serve --project-root <path> --project-id <id> --host-id <id> [--policy <file>] | telos-weaver task-mcp";
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -29,6 +30,11 @@ async fn run() -> Result<(), String> {
             return Ok(());
         }
         Some("serve") => {}
+        Some(telos_core::mcp::TASK_MCP_SUBCOMMAND) => {
+            return telos_core::mcp::stdio::run()
+                .await
+                .map_err(|e| format!("task MCP stopped: {e}"));
+        }
         _ => return Err(USAGE.into()),
     }
     let mut options = HashMap::new();
@@ -57,7 +63,10 @@ async fn run() -> Result<(), String> {
         .and_then(|value| value.into_string().ok())
         .filter(|value| !value.is_empty())
         .ok_or("host ID is required")?;
-    let policy = options.remove("--policy").map(PathBuf::from);
+    let Some(policy) = options.remove("--policy").map(PathBuf::from) else {
+        return serve_phase1(project_root, project_id, host_id).await;
+    };
+    let policy = Some(policy);
     let execution = Phase0Execution::build(project_id, host_id, policy.as_deref()).await?;
     for discovery in &execution.discoveries {
         match &discovery.outcome {
@@ -125,4 +134,69 @@ async fn run() -> Result<(), String> {
         ));
     }
     closed.map_err(|_| "Local API shutdown failed".into())
+}
+
+async fn wait_for_shutdown() -> Result<(), String> {
+    #[cfg(unix)]
+    {
+        let mut terminate =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+                .map_err(|_| "shutdown signal setup failed")?;
+        tokio::select! {result=tokio::signal::ctrl_c()=>result.map_err(|_|"shutdown signal failed")?,_=terminate.recv()=>{}}
+    }
+    #[cfg(windows)]
+    tokio::signal::ctrl_c()
+        .await
+        .map_err(|_| "shutdown signal failed")?;
+    Ok(())
+}
+
+async fn serve_phase1(
+    project_root: PathBuf,
+    project_id: String,
+    host_id: String,
+) -> Result<(), String> {
+    let daemon =
+        telos_core::integration::Phase1Daemon::start(telos_core::integration::DaemonOptions {
+            project_root,
+            project_id,
+            host_id,
+            state_base: None,
+            config_home: None,
+            command: None,
+        })
+        .await?;
+    for discovery in &daemon.discoveries {
+        match &discovery.outcome {
+            CliDiscoveryOutcome::Found { cli } => println!(
+                "{}: {} {} ({:?})",
+                telos_core::SERVICE_ID,
+                discovery.provider_id,
+                cli.cli_version,
+                cli.source
+            ),
+            CliDiscoveryOutcome::Unavailable { failure, .. } => println!(
+                "{}: {} unavailable ({failure:?})",
+                telos_core::SERVICE_ID,
+                discovery.provider_id
+            ),
+        }
+    }
+    for note in &daemon.notes {
+        println!("{}: {note}", telos_core::SERVICE_ID);
+    }
+    println!(
+        "{}: Local API ready (phase 1, protocol {})",
+        telos_core::SERVICE_ID,
+        telos_core::api::PHASE1_API_PROTOCOL_VERSION
+    );
+    wait_for_shutdown().await?;
+    let unconfirmed = daemon.shutdown(Duration::from_secs(15)).await?;
+    if !unconfirmed.is_empty() {
+        return Err(format!(
+            "{} run(s) did not confirm termination",
+            unconfirmed.len()
+        ));
+    }
+    Ok(())
 }
