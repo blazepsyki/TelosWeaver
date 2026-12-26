@@ -27,6 +27,10 @@ use crate::{
     scheduler::{
         RecoveryReport, RunExecutor, Scheduler, SchedulerDeps, SchedulerPolicy, TaskScheduler,
     },
+    validation::{
+        ApprovalService, ApprovalServiceConfig, LocalValidator, LocalValidatorConfig,
+        LocalValidatorDeps, StoreApprovalService,
+    },
     workspace::{LocalWorkspaceConfig, LocalWorkspaceManager, WorkspaceManager},
 };
 
@@ -64,6 +68,10 @@ pub struct Phase1Core {
     pub board: Arc<LaunchBoard>,
     pub catalog: Arc<AdapterCatalog>,
     pub task_mcp: Option<Arc<CoreTaskMcp>>,
+    /// 승인 요청·결정·소비 (§11.2)
+    pub approvals: Arc<StoreApprovalService>,
+    /// 검증 Job 실행 (§11.1). `human` 검증은 `approvals`로 사용자 승인을 요청합니다.
+    pub validator: Arc<LocalValidator>,
 }
 
 impl Phase1Core {
@@ -147,6 +155,25 @@ impl Phase1Core {
         if let Some(mcp) = &task_mcp {
             mcp.attach(&(scheduler.clone() as Arc<dyn Scheduler>));
         }
+        let approvals = Arc::new(StoreApprovalService::new(
+            ApprovalServiceConfig::new(options.project_root.clone()),
+            store.clone() as Arc<dyn Store>,
+            settings.clone(),
+            None,
+        ));
+        let validator = Arc::new(LocalValidator::new(LocalValidatorDeps {
+            config: LocalValidatorConfig::new(
+                options.project_root.clone(),
+                options.state_dir.clone(),
+            ),
+            store: store.clone() as Arc<dyn Store>,
+            artifacts: artifacts.clone() as Arc<dyn ArtifactStore>,
+            settings: settings.clone(),
+            scheduler: scheduler.clone() as Arc<dyn Scheduler>,
+            runtime: None,
+            approvals: Some(approvals.clone() as Arc<dyn ApprovalService>),
+            clock: None,
+        }));
         Ok(Self {
             store,
             artifacts,
@@ -159,6 +186,8 @@ impl Phase1Core {
             board: options.board,
             catalog,
             task_mcp,
+            approvals,
+            validator,
         })
     }
 
@@ -172,6 +201,17 @@ impl Phase1Core {
 
     pub fn artifact_store(&self) -> Arc<dyn ArtifactStore> {
         self.artifacts.clone()
+    }
+
+    /// 마스터 제어(`PlanController`)에 넘길 구성 요소입니다.
+    pub fn plan_deps(&self) -> crate::master::PlanDeps {
+        crate::master::PlanDeps {
+            store: self.store.clone() as Arc<dyn Store>,
+            scheduler: self.scheduler.clone() as Arc<dyn Scheduler>,
+            host: self.host.clone(),
+            policy: self.policy.clone(),
+            validator: Some(self.validator.clone() as Arc<dyn crate::validation::Validator>),
+        }
     }
 }
 

@@ -7,9 +7,9 @@
 use std::collections::{HashMap, HashSet};
 
 use telos_schema::{
-    CreateTasksPayload, DecisionContext, DecisionPayload, DecisionRejection, MasterDecision,
-    MasterDecisionKind, RejectionCode, RequestCancelPayload, RequestRunPayload, SessionMode,
-    TaskStatus,
+    AskUserPayload, CreateTasksPayload, DecisionContext, DecisionPayload, DecisionRejection,
+    MasterDecision, MasterDecisionKind, RejectionCode, RequestCancelPayload, RequestRunPayload,
+    SessionMode, TaskStatus,
 };
 
 use super::{LookupDenial, TrustedLookup};
@@ -19,6 +19,18 @@ pub const PHASE0_EXECUTED_KINDS: &[MasterDecisionKind] = &[
     MasterDecisionKind::CreateTasks,
     MasterDecisionKind::RequestRun,
     MasterDecisionKind::RequestCancel,
+];
+
+/// Phase 1에서 집행하는 kind입니다(§4.2 전체). Phase 1 마스터 제어(`PlanController`)가 씁니다.
+pub const PHASE1_EXECUTED_KINDS: &[MasterDecisionKind] = &[
+    MasterDecisionKind::CreateTasks,
+    MasterDecisionKind::RequestRun,
+    MasterDecisionKind::AnswerAction,
+    MasterDecisionKind::RequestValidation,
+    MasterDecisionKind::RequestRework,
+    MasterDecisionKind::RequestCancel,
+    MasterDecisionKind::AskUser,
+    MasterDecisionKind::ProposeCompletion,
 ];
 
 /// 결정을 보낸 쪽입니다. Core가 실제 마스터 Run에서 회수한 결정에만 Run ID를 채웁니다.
@@ -40,11 +52,33 @@ fn reject(
     }
 }
 
+/// Phase 0 검증입니다. [`PHASE0_EXECUTED_KINDS`] 밖의 kind는 `unsupported_kind`로 거부합니다.
 pub fn validate(
     decision: &MasterDecision,
     context: &DecisionContext,
     caller: Caller<'_>,
     lookup: &dyn TrustedLookup,
+) -> Result<DecisionPayload, DecisionRejection> {
+    validate_kinds(decision, context, caller, lookup, PHASE0_EXECUTED_KINDS)
+}
+
+/// Phase 1 검증입니다. 모든 kind를 받고, Task를 가리키는 kind는 Task·Revision이 Plan에 있는지 확인합니다.
+/// 상태 조건(검증할 결과가 있는지, 완료할 수 있는지)은 집행 때 Scheduler·Validator가 다시 확인합니다.
+pub fn validate_phase1(
+    decision: &MasterDecision,
+    context: &DecisionContext,
+    caller: Caller<'_>,
+    lookup: &dyn TrustedLookup,
+) -> Result<DecisionPayload, DecisionRejection> {
+    validate_kinds(decision, context, caller, lookup, PHASE1_EXECUTED_KINDS)
+}
+
+fn validate_kinds(
+    decision: &MasterDecision,
+    context: &DecisionContext,
+    caller: Caller<'_>,
+    lookup: &dyn TrustedLookup,
+    executed: &[MasterDecisionKind],
 ) -> Result<DecisionPayload, DecisionRejection> {
     if decision.master_run_id != caller.active_master_run_id {
         return Err(reject(
@@ -88,7 +122,7 @@ pub fn validate(
             None,
         )
     })?;
-    if !PHASE0_EXECUTED_KINDS.contains(&decision.kind) {
+    if !executed.contains(&decision.kind) {
         return Err(reject(
             RejectionCode::UnsupportedKind,
             "this decision kind is not executed in Phase 0",
@@ -99,7 +133,18 @@ pub fn validate(
         DecisionPayload::CreateTasks(p) => check_create_tasks(p, context, lookup)?,
         DecisionPayload::RequestRun(p) => check_request_run(p, context)?,
         DecisionPayload::RequestCancel(p) => check_request_cancel(p, context)?,
-        _ => unreachable!("only executed kinds reach kind-specific checks"),
+        DecisionPayload::RequestValidation(p) => {
+            check_task_revision(&p.task_id, p.task_revision, context)?
+        }
+        DecisionPayload::RequestRework(p) => {
+            check_task_revision(&p.task_id, p.task_revision, context)?
+        }
+        DecisionPayload::ProposeCompletion(p) => {
+            check_task_revision(&p.task_id, p.task_revision, context)?
+        }
+        DecisionPayload::AskUser(p) => check_ask_user(p, context)?,
+        // 요청 ID는 실행 감독(HOST)이 집행 때 확인합니다.
+        DecisionPayload::AnswerAction(_) => {}
     }
     Ok(payload)
 }
@@ -316,6 +361,57 @@ fn check_request_run(
             RejectionCode::UnsupportedCapability,
             "capsule sessions are not supported in Phase 0",
             Some("/session/mode".into()),
+        ));
+    }
+    Ok(())
+}
+
+fn check_task_revision(
+    task_id: &str,
+    revision: u32,
+    context: &DecisionContext,
+) -> Result<(), DecisionRejection> {
+    let task = context
+        .tasks
+        .iter()
+        .find(|t| t.id == task_id)
+        .ok_or_else(|| {
+            reject(
+                RejectionCode::UnknownTask,
+                "task does not exist",
+                Some("/taskId".into()),
+            )
+        })?;
+    if task.revision != revision {
+        return Err(reject(
+            RejectionCode::InvalidPayload,
+            format!("task is at revision {}, not {revision}", task.revision),
+            Some("/taskRevision".into()),
+        ));
+    }
+    Ok(())
+}
+
+fn check_ask_user(
+    payload: &AskUserPayload,
+    context: &DecisionContext,
+) -> Result<(), DecisionRejection> {
+    if payload.question.trim().is_empty() {
+        return Err(reject(
+            RejectionCode::InvalidPayload,
+            "the question is empty",
+            Some("/question".into()),
+        ));
+    }
+    if let Some(unknown) = payload
+        .related_task_ids
+        .iter()
+        .find(|id| !context.tasks.iter().any(|t| &t.id == *id))
+    {
+        return Err(reject(
+            RejectionCode::UnknownTask,
+            format!("related task {unknown} does not exist"),
+            Some("/relatedTaskIds".into()),
         ));
     }
     Ok(())

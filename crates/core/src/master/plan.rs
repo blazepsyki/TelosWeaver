@@ -7,22 +7,26 @@
 //! - 같은 멱등 키·같은 내용은 처음 결과를 `replayed`로 돌려주고, 다른 내용은 거부합니다. 결과는 멱등 기록과 Journal
 //!   (`DecisionApplied`)에 남습니다.
 //! - Task를 만들면 Plan Revision을 올립니다. 이전 Revision을 근거로 한 결정은 거부됩니다.
+//! - H2 kind: `request_validation`은 그 Run이 낸 대상 출력으로 검증 Job을 시작하고, `request_rework`·`propose_completion`은
+//!   Scheduler에 넘깁니다(완료 조건을 채우지 못하면 `completed: false`). `ask_user`는 사용자 질문을 열고([`super::questions`]),
+//!   `answer_action`은 마스터가 결정할 수 있는 행위일 때만 실행 감독으로 Provider에 답을 보냅니다(§4.3).
 use std::{sync::Arc, time::Duration};
 
 use serde_json::{Value, json};
 use telos_schema::{
-    AgentSelection, ControlLimits, DecisionContext, DecisionEffect, DecisionOutcome,
-    DecisionPayload, DecisionRejection, IdempotencyRecord, JournalKind, JournalScope,
-    MasterDecision, Plan, PlanStatus, RejectionCode, RunStatus, SessionMode, SessionRequest,
-    TaskSpec, TaskStatus, TaskSummary, TaskType, WorkspaceMode, args_digest,
+    AgentSelection, ArtifactVersionRef, ControlLimits, DecisionContext, DecisionEffect,
+    DecisionOutcome, DecisionPayload, DecisionRejection, IdempotencyRecord, JournalKind,
+    JournalScope, MasterDecision, Plan, PlanStatus, RejectionCode, RunStatus, SessionMode,
+    SessionRequest, TaskSpec, TaskStatus, TaskSummary, TaskType, WorkspaceMode, args_digest,
 };
 
 use super::output::{master_prompt, parse_master_output};
 use crate::{
     execution::{HostExecutor, assistant_text, new_id},
     persistence::{StateWrite, Store, WriteBatch},
-    policy::{Caller, ConfigPolicy, TrustedLookup, validate},
+    policy::{Caller, ConfigPolicy, TrustedLookup, validate_phase1},
     scheduler::{Actor, RunAdmission, RunReport, Scheduler, SchedulerError},
+    validation::Validator,
 };
 
 const DECISION_SCOPE: &str = "master-decision";
@@ -56,6 +60,8 @@ pub struct PlanDeps {
     pub scheduler: Arc<dyn Scheduler>,
     pub host: HostExecutor,
     pub policy: Arc<ConfigPolicy>,
+    /// 없으면 `request_validation`을 `check_unsupported`로 거부합니다.
+    pub validator: Option<Arc<dyn Validator>>,
 }
 
 pub struct PlanController {
@@ -64,6 +70,7 @@ pub struct PlanController {
     scheduler: Arc<dyn Scheduler>,
     host: HostExecutor,
     policy: Arc<ConfigPolicy>,
+    validator: Option<Arc<dyn Validator>>,
     settings: PlanSettings,
 }
 
@@ -159,6 +166,7 @@ impl PlanController {
             scheduler: deps.scheduler,
             host: deps.host,
             policy: deps.policy,
+            validator: deps.validator,
             settings,
         }
     }
@@ -245,7 +253,35 @@ impl PlanController {
                 "outputs": outputs,
             }));
         }
-        Ok(json!({"goal": plan.goal, "planRevision": plan.revision, "tasks": tasks}))
+        // 마스터가 답할 Provider 승인 요청과 사용자가 아직 답하지 않은 질문입니다 (§4.3, §17).
+        let approvals: Vec<Value> = self
+            .host
+            .pending_approvals()
+            .into_iter()
+            .filter(|a| a.plan_id == self.plan_id)
+            .map(|a| {
+                json!({
+                    "requestId": a.request.request_id,
+                    "taskId": a.task_id,
+                    "action": a.request.action,
+                    "target": a.request.target,
+                    "summary": a.request.summary,
+                })
+            })
+            .collect();
+        let questions: Vec<Value> =
+            super::questions::open_questions(self.store.as_ref(), &self.plan_id)
+                .map_err(|e| PlanError::Store(format!("{e:?}")))?
+                .into_iter()
+                .map(|q| json!({"questionId": q.question_id, "question": q.question}))
+                .collect();
+        Ok(json!({
+            "goal": plan.goal,
+            "planRevision": plan.revision,
+            "tasks": tasks,
+            "pendingApprovals": approvals,
+            "openQuestions": questions,
+        }))
     }
 
     fn limits(&self) -> ControlLimits {
@@ -436,7 +472,7 @@ impl PlanController {
         }
         let context = self.context()?;
         let active = self.active_master_run()?.unwrap_or_default();
-        let validated = validate(
+        let validated = validate_phase1(
             &decision,
             &context,
             Caller {
@@ -593,12 +629,188 @@ impl PlanController {
                     .map_err(refuse)?;
                 Ok(vec![DecisionEffect::CancelRequested { task_id: p.task_id }])
             }
-            _ => Err(DecisionRejection {
-                code: RejectionCode::UnsupportedKind,
-                message: "this decision kind is not executed yet".into(),
-                field: None,
-            }),
+            DecisionPayload::RequestRework(p) => {
+                self.scheduler
+                    .request_rework(actor, &p.task_id, &p.reason)
+                    .await
+                    .map_err(refuse)?;
+                Ok(vec![DecisionEffect::ReworkRequested { task_id: p.task_id }])
+            }
+            DecisionPayload::ProposeCompletion(p) => {
+                let completed = match self.scheduler.complete_task(actor, &p.task_id).await {
+                    Ok(_) => true,
+                    // 상태·승인 조건을 아직 채우지 못함: 판정 결과로 돌려주고 마스터가 다음 Turn에서 봅니다.
+                    Err(SchedulerError::InvalidTransition { .. }) => false,
+                    Err(e) => return Err(refuse(e)),
+                };
+                Ok(vec![DecisionEffect::CompletionEvaluated {
+                    task_id: p.task_id,
+                    completed,
+                }])
+            }
+            DecisionPayload::AskUser(p) => {
+                let question = super::questions::open(
+                    self.store.as_ref(),
+                    &self.plan_id,
+                    &p,
+                    &decision.idempotency_key,
+                )
+                .map_err(|e| DecisionRejection {
+                    code: RejectionCode::PolicyUnavailable,
+                    message: format!("question could not be recorded: {e:?}"),
+                    field: None,
+                })?;
+                Ok(vec![DecisionEffect::UserQuestionOpened {
+                    question_id: question.question_id,
+                }])
+            }
+            DecisionPayload::AnswerAction(p) => self.answer_action(p).await,
+            DecisionPayload::RequestValidation(p) => self.request_validation(p).await,
         }
+    }
+
+    /// 마스터가 Provider 승인 요청에 답합니다. 행위가 정책의 `masterApprovableActions`에 없으면 사용자 결정이 필요합니다.
+    async fn answer_action(
+        &self,
+        p: telos_schema::AnswerActionPayload,
+    ) -> Result<Vec<DecisionEffect>, DecisionRejection> {
+        let pending = self
+            .host
+            .pending_approvals()
+            .into_iter()
+            .find(|a| a.request.request_id == p.request_id && a.plan_id == self.plan_id)
+            .ok_or_else(|| DecisionRejection {
+                code: RejectionCode::InvalidPayload,
+                message: format!(
+                    "approval request {} is not pending in this plan",
+                    p.request_id
+                ),
+                field: Some("/requestId".into()),
+            })?;
+        let permissions = self
+            .policy
+            .permissions()
+            .map_err(|message| DecisionRejection {
+                code: RejectionCode::PolicyUnavailable,
+                message,
+                field: None,
+            })?;
+        if !permissions.is_master_approvable(&pending.request.action) {
+            return Err(DecisionRejection {
+                code: RejectionCode::UserDecisionRequired,
+                message: format!(
+                    "action '{}' is not in masterApprovableActions",
+                    pending.request.action
+                ),
+                field: Some("/requestId".into()),
+            });
+        }
+        self.host
+            .answer_approval(&p.request_id, p.answer)
+            .await
+            .map_err(|message| DecisionRejection {
+                code: RejectionCode::UnsupportedCapability,
+                message,
+                field: None,
+            })?;
+        Ok(vec![DecisionEffect::ActionAnswered {
+            request_id: p.request_id,
+        }])
+    }
+
+    /// 그 Run이 낸 대상 출력으로 검증 Job을 시작합니다. `validation_ids`가 비면 필수 검증 전부입니다 (§11.1).
+    async fn request_validation(
+        &self,
+        p: telos_schema::RequestValidationPayload,
+    ) -> Result<Vec<DecisionEffect>, DecisionRejection> {
+        let invalid = |message: String, field: &str| DecisionRejection {
+            code: RejectionCode::InvalidPayload,
+            message,
+            field: Some(field.into()),
+        };
+        let Some(validator) = &self.validator else {
+            return Err(DecisionRejection {
+                code: RejectionCode::CheckUnsupported,
+                message: "validation is not available in this core".into(),
+                field: None,
+            });
+        };
+        let task = self
+            .store
+            .task(&p.task_id)
+            .map_err(|e| DecisionRejection {
+                code: RejectionCode::PolicyUnavailable,
+                message: format!("{e:?}"),
+                field: None,
+            })?
+            .ok_or_else(|| invalid("task does not exist".into(), "/taskId"))?;
+        let contracts: Vec<_> = if p.validation_ids.is_empty() {
+            task.spec
+                .validation
+                .iter()
+                .filter(|c| c.required)
+                .cloned()
+                .collect()
+        } else {
+            let mut picked = Vec::new();
+            for id in &p.validation_ids {
+                let contract = task
+                    .spec
+                    .validation
+                    .iter()
+                    .find(|c| &c.id == id)
+                    .ok_or_else(|| {
+                        invalid(
+                            format!("validation {id} is not in the task contract"),
+                            "/validationIds",
+                        )
+                    })?;
+                picked.push(contract.clone());
+            }
+            picked
+        };
+        if contracts.is_empty() {
+            return Err(invalid(
+                "the task has no validation to run".into(),
+                "/validationIds",
+            ));
+        }
+        let outputs = self
+            .store
+            .task_artifacts(&p.task_id)
+            .map_err(|e| DecisionRejection {
+                code: RejectionCode::PolicyUnavailable,
+                message: format!("{e:?}"),
+                field: None,
+            })?;
+        let mut effects = Vec::new();
+        for contract in contracts {
+            let targets: Vec<ArtifactVersionRef> = outputs
+                .iter()
+                .filter(|v| {
+                    v.task_revision == p.task_revision
+                        && v.run_id == p.run_id
+                        && contract.target_output_names.contains(&v.output_name)
+                })
+                .map(|v| ArtifactVersionRef {
+                    artifact_id: v.artifact_id.clone(),
+                    version_id: v.version_id.clone(),
+                })
+                .collect();
+            validator
+                .start(&p.task_id, p.task_revision, contract, targets)
+                .await
+                .map_err(|e| DecisionRejection {
+                    code: RejectionCode::PermissionDenied,
+                    message: format!("{e:?}"),
+                    field: None,
+                })?;
+            effects.push(DecisionEffect::ValidationRequested {
+                task_id: p.task_id.clone(),
+                run_id: p.run_id.clone(),
+            });
+        }
+        Ok(effects)
     }
 
     /// Task가 바라는 상태 중 하나가 될 때까지 기다립니다(Run 종료 보고마다 확인).

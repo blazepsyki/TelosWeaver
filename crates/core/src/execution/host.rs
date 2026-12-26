@@ -8,6 +8,8 @@
 //!   출력 계약을 채우지 못하면 실패로 보고합니다. 끝으로 [`Scheduler::on_run_finished`]를 부릅니다.
 //! - Adapter가 프로세스 ID를 주지 않으므로 [`ProcessEvidence`]는 남기지 않습니다. Core가 다시 시작하면 Scheduler가
 //!   전달된 Run을 확인 불가로 보고 대조를 기다립니다 (§14.3).
+//! - Provider 승인 요청(`approval_required`, 응답 가능한 것)은 Run이 끝나거나 답할 때까지 [`HostExecutor::pending_approvals`]에
+//!   둡니다. 마스터(`answer_action`)나 사용자(`interventions.answer`)의 답을 그 Run의 Adapter로 보냅니다 (§4.3).
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -19,10 +21,10 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use telos_adapters::{AdapterError, AgentAdapter};
 use telos_schema::{
-    ArtifactHolder, ArtifactKind, ArtifactVersionRef, ContextSnapshot, FailureKind,
-    PROVIDER_EVENT_SCHEMA_VERSION, ProcessEvidence, ProviderEvent, ProviderEventPayload,
-    ReportedOutput, RunContext, RunEventViolation, RunStarted, RunStatus, TaskSpec, WorkspaceMode,
-    check_run_events,
+    ApprovalAnswer, ApprovalRequiredPayload, ArtifactHolder, ArtifactKind, ArtifactVersionRef,
+    ContextSnapshot, FailureKind, PROVIDER_EVENT_SCHEMA_VERSION, ProcessEvidence, ProviderEvent,
+    ProviderEventPayload, ReportedOutput, RunContext, RunEventViolation, RunStarted, RunStatus,
+    TaskSpec, WorkspaceMode, check_run_events,
 };
 use tokio::{sync::broadcast, task::JoinHandle};
 
@@ -62,6 +64,16 @@ pub struct HostDeps {
     pub config: HostConfig,
 }
 
+/// 답을 기다리는 Provider 승인 요청입니다 (§4.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingProviderApproval {
+    pub run_id: String,
+    pub task_id: String,
+    pub plan_id: String,
+    pub request: ApprovalRequiredPayload,
+    pub requested_at: String,
+}
+
 struct ActiveRun {
     adapter: Arc<dyn AgentAdapter>,
     monitor: Option<JoinHandle<()>>,
@@ -78,6 +90,8 @@ struct Inner {
     config: HostConfig,
     scheduler: OnceLock<Weak<dyn Scheduler>>,
     active: Mutex<HashMap<String, ActiveRun>>,
+    /// 요청 ID → 승인 요청
+    approvals: Mutex<HashMap<String, PendingProviderApproval>>,
     reports: broadcast::Sender<RunReport>,
 }
 
@@ -105,6 +119,7 @@ impl HostExecutor {
                 config: deps.config,
                 scheduler: OnceLock::new(),
                 active: Mutex::new(HashMap::new()),
+                approvals: Mutex::new(HashMap::new()),
                 reports: broadcast::channel(256).0,
             }),
         }
@@ -118,6 +133,53 @@ impl HostExecutor {
     /// Scheduler에 전달한 종료 보고입니다.
     pub fn subscribe(&self) -> broadcast::Receiver<RunReport> {
         self.inner.reports.subscribe()
+    }
+
+    /// 답을 기다리는 Provider 승인 요청입니다. 요청 시각 순서입니다.
+    pub fn pending_approvals(&self) -> Vec<PendingProviderApproval> {
+        let mut pending: Vec<_> = self
+            .inner
+            .approvals
+            .lock()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect();
+        pending.sort_by(|a, b| {
+            (a.requested_at.as_str(), a.request.request_id.as_str())
+                .cmp(&(b.requested_at.as_str(), b.request.request_id.as_str()))
+        });
+        pending
+    }
+
+    /// Provider 승인 요청에 답합니다. 답을 보낸 요청은 목록에서 뺍니다. 모르는 요청이면 `Err`입니다.
+    pub async fn answer_approval(
+        &self,
+        request_id: &str,
+        answer: ApprovalAnswer,
+    ) -> Result<PendingProviderApproval, String> {
+        let pending = self
+            .inner
+            .approvals
+            .lock()
+            .unwrap()
+            .get(request_id)
+            .cloned()
+            .ok_or_else(|| format!("approval request {request_id} is not pending"))?;
+        let adapter = self
+            .inner
+            .active
+            .lock()
+            .unwrap()
+            .get(&pending.run_id)
+            .map(|run| run.adapter.clone())
+            .ok_or_else(|| format!("run {} is not active", pending.run_id))?;
+        adapter
+            .answer_approval(&pending.run_id, request_id, answer)
+            .await
+            .map_err(|e| describe(&e))?;
+        self.inner.approvals.lock().unwrap().remove(request_id);
+        Ok(pending)
     }
 
     pub fn active_runs(&self) -> Vec<String> {
@@ -459,6 +521,21 @@ async fn monitor(
                 }
             }
             bytes += size;
+            if let Ok(ProviderEventPayload::ApprovalRequired(request)) =
+                ProviderEventPayload::parse(event.kind, &event.payload)
+                && request.answerable
+            {
+                inner.approvals.lock().unwrap().insert(
+                    request.request_id.clone(),
+                    PendingProviderApproval {
+                        run_id: run_id.clone(),
+                        task_id: task.id.clone(),
+                        plan_id: task.plan_id.clone(),
+                        request,
+                        requested_at: event.occurred_at.clone(),
+                    },
+                );
+            }
             batch.push(event);
         }
         if !batch.is_empty() && !persist(&inner, &task, &batch) {
@@ -519,6 +596,11 @@ async fn monitor(
         let _ = scheduler.on_run_finished(report.clone()).await;
     }
     inner.active.lock().unwrap().remove(&run_id);
+    inner
+        .approvals
+        .lock()
+        .unwrap()
+        .retain(|_, pending| pending.run_id != run_id);
     inner.board.remove(&run_id);
     let _ = inner.reports.send(report);
 }

@@ -7,6 +7,9 @@
 //! - `plans.inspect`·`tasks.inspect`의 `cursor`는 상태를 읽기 전의 마지막 Journal 순서입니다. 그 커서부터 구독하면
 //!   빠짐없이 이어집니다(이미 반영된 항목이 다시 올 수 있음).
 //! - `tasks.tool`은 Task MCP 자격 연결에서만 받습니다. 도구 오류는 `ApiError.details`에 `TaskToolError`로 넣습니다.
+//! - 개입(§17, UI-03): 마스터 질문(`ask_user`), 사용자가 결정할 승인 기록(§11.2), 응답 가능한 Provider 승인 요청(§4.3)을
+//!   `interventions.list`로 보여 줍니다. Provider 요청의 ID는 `provider:<요청 ID>`입니다. 질문의 답과 승인 결정은 마스터 Turn으로
+//!   알리고, `human` 검증에 걸린 승인은 검증 판정까지 확정합니다.
 use std::{
     collections::HashMap,
     sync::{Arc, Mutex},
@@ -17,11 +20,13 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use serde_json::{Value, json};
 use telos_schema::{
-    AgentSelection, ArtifactVersionRef, IdempotencyRecord, JournalKind, JournalScope,
-    TaskToolError, TaskToolErrorCode,
+    AgentSelection, ApprovalActor, ApprovalAnswer, ApprovalState, ArtifactVersionRef,
+    IdempotencyRecord, JournalKind, JournalScope, TaskToolError, TaskToolErrorCode,
+    ValidationJobStatus, ValidationKind,
     api::{
         AcceptedResult, ApiError, ApiErrorCode, ApiMethod, ArtifactsReadParams,
         ArtifactsReadResult, ComponentHealth, ConnectionScope, HealthResult, HealthStatus,
+        Intervention, InterventionAnswer, InterventionKind, InterventionsAnswerParams,
         InterventionsListResult, JournalSubscribeParams, MAX_ARTIFACT_READ_BYTES, PlanRef,
         PlansCancelParams, PlansCreateParams, PlansCreateResult, PlansInspectResult,
         PlansMessageParams, PlansMessageResult, RnStatusResult, RunRef, RunsCancelParams,
@@ -38,10 +43,11 @@ use crate::{
     artifact::ArtifactStore,
     execution::{api_error, new_id},
     integration::Phase1Core,
-    master::{PlanController, PlanDeps, PlanSettings},
+    master::{PlanController, PlanDeps, PlanSettings, questions},
     mcp::TaskMcpService,
     persistence::{StateWrite, Store, WriteBatch},
     scheduler::{Actor, Scheduler, SchedulerError},
+    validation::ApprovalService,
 };
 
 /// Phase 1 API 프로토콜 버전입니다 (H0 D13).
@@ -49,6 +55,7 @@ pub const PHASE1_API_PROTOCOL_VERSION: &str = telos_schema::api::PHASE1_API_PROT
 const IDEMPOTENCY_SCOPE: &str = "api";
 const JOURNAL_PAGE: usize = 256;
 const JOURNAL_POLL: Duration = Duration::from_millis(200);
+const PROVIDER_PREFIX: &str = "provider:";
 
 pub struct Phase1Api {
     core: Arc<Phase1Core>,
@@ -156,12 +163,7 @@ impl Phase1Api {
     }
 
     fn deps(&self) -> PlanDeps {
-        PlanDeps {
-            store: self.core.store.clone() as Arc<dyn Store>,
-            scheduler: self.core.scheduler.clone() as Arc<dyn Scheduler>,
-            host: self.core.host.clone(),
-            policy: self.core.policy.clone(),
-        }
+        self.core.plan_deps()
     }
 
     fn settings_for(&self, master: Option<AgentSelection>) -> PlanSettings {
@@ -389,6 +391,189 @@ impl Phase1Api {
             pending_interventions: pending,
             cursor,
         })
+    }
+
+    fn interventions_list(&self, p: PlanRef) -> Result<Value, ApiError> {
+        let store = &self.core.store;
+        if store.plan(&p.plan_id).map_err(store_error)?.is_none() {
+            return Err(api_error(ApiErrorCode::NotFound, "unknown Plan"));
+        }
+        let mut interventions: Vec<Intervention> =
+            questions::open_questions(store.as_ref(), &p.plan_id)
+                .map_err(store_error)?
+                .into_iter()
+                .map(|q| Intervention {
+                    intervention_id: q.question_id,
+                    plan_id: q.plan_id,
+                    kind: InterventionKind::Question,
+                    task_id: q.related_task_ids.first().cloned(),
+                    summary: q.question,
+                    reason: q.reason,
+                    options: q.options,
+                    approval_id: None,
+                    expires_at: None,
+                    created_at: q.created_at,
+                })
+                .collect();
+        for approval in store.plan_approvals(&p.plan_id).map_err(store_error)? {
+            if approval.state != ApprovalState::Pending {
+                continue;
+            }
+            let summary = match &approval.action {
+                Some(action) => format!("{:?} approval: {}", approval.kind, action.action),
+                None => format!("{:?} approval", approval.kind),
+            };
+            interventions.push(Intervention {
+                intervention_id: approval.approval_id.clone(),
+                plan_id: approval.plan_id.clone(),
+                kind: InterventionKind::Approval,
+                task_id: approval.task_id.clone(),
+                summary,
+                reason: if approval.user_only {
+                    "only the user can decide this approval".into()
+                } else {
+                    "approval requested".into()
+                },
+                options: vec!["allow".into(), "deny".into()],
+                approval_id: Some(approval.approval_id),
+                expires_at: approval.expires_at,
+                created_at: approval.created_at,
+            });
+        }
+        for pending in self.core.host.pending_approvals() {
+            if pending.plan_id != p.plan_id {
+                continue;
+            }
+            let reason = match &pending.request.target {
+                Some(target) => format!("{} on {target}", pending.request.action),
+                None => pending.request.action.clone(),
+            };
+            interventions.push(Intervention {
+                intervention_id: format!("{PROVIDER_PREFIX}{}", pending.request.request_id),
+                plan_id: pending.plan_id,
+                kind: InterventionKind::Approval,
+                task_id: Some(pending.task_id),
+                summary: pending.request.summary,
+                reason,
+                options: vec!["allow".into(), "deny".into()],
+                approval_id: None,
+                expires_at: None,
+                created_at: pending.requested_at,
+            });
+        }
+        serialized(InterventionsListResult { interventions })
+    }
+
+    async fn interventions_answer(&self, p: InterventionsAnswerParams) -> Result<Value, ApiError> {
+        let digest = args_digest(&json!({"interventionId": p.intervention_id, "answer": p.answer}));
+        if let Some(previous) = self.replay("interventions.answer", &p.idempotency_key, &digest)? {
+            return Ok(previous);
+        }
+        let store = &self.core.store;
+        let wrong_answer = || {
+            api_error(
+                ApiErrorCode::InvalidRequest,
+                "the answer does not fit this intervention",
+            )
+        };
+        // 마스터에게 알릴 Plan과 문장입니다. Provider 요청은 실행 중인 Run이 바로 이어 가므로 알리지 않습니다.
+        let notify: Option<(String, String)>;
+        if let Some(request_id) = p.intervention_id.strip_prefix(PROVIDER_PREFIX) {
+            let InterventionAnswer::Approval { answer } = &p.answer else {
+                return Err(wrong_answer());
+            };
+            self.core
+                .host
+                .answer_approval(request_id, *answer)
+                .await
+                .map_err(|message| api_error(ApiErrorCode::NotFound, &message))?;
+            notify = None;
+        } else if let Some(question) =
+            questions::get(store.as_ref(), &p.intervention_id).map_err(store_error)?
+        {
+            let text = match &p.answer {
+                InterventionAnswer::Choice { option }
+                    if question.options.is_empty() || question.options.contains(option) =>
+                {
+                    option.clone()
+                }
+                InterventionAnswer::Text { text } if !text.trim().is_empty() => text.clone(),
+                _ => return Err(wrong_answer()),
+            };
+            questions::answer(store.as_ref(), &question.question_id, &text).map_err(
+                |e| match e {
+                    questions::QuestionError::AlreadyAnswered(_) => {
+                        api_error(ApiErrorCode::Conflict, "the question is already answered")
+                    }
+                    other => store_error(other),
+                },
+            )?;
+            notify = Some((
+                question.plan_id,
+                format!(
+                    "The user answered your question {} (\"{}\"): {text}",
+                    question.question_id, question.question
+                ),
+            ));
+        } else if let Some(approval) = store.approval(&p.intervention_id).map_err(store_error)? {
+            let InterventionAnswer::Approval { answer } = &p.answer else {
+                return Err(wrong_answer());
+            };
+            let decided = self
+                .core
+                .approvals
+                .decide(&approval.approval_id, ApprovalActor::User, *answer)
+                .await
+                .map_err(|e| api_error(ApiErrorCode::Conflict, &format!("{e:?}")))?;
+            // `human` 검증의 승인이면 검증 판정을 확정합니다 (§11.1, VAL-01).
+            if let Some(task_id) = &decided.task_id {
+                let human = store
+                    .task_validations(task_id)
+                    .map_err(store_error)?
+                    .into_iter()
+                    .find(|job| {
+                        job.contract.kind == ValidationKind::Human
+                            && job.status == ValidationJobStatus::Running
+                            && job
+                                .message
+                                .as_deref()
+                                .is_some_and(|m| m.contains(&decided.approval_id))
+                    });
+                if let Some(job) = human {
+                    self.core
+                        .validator
+                        .finish_human(&job.validation_id, &decided.approval_id)
+                        .await
+                        .map_err(|e| api_error(ApiErrorCode::Internal, &format!("{e:?}")))?;
+                }
+            }
+            let verdict = match answer {
+                ApprovalAnswer::Allow => "allowed",
+                ApprovalAnswer::Deny => "denied",
+            };
+            notify = Some((
+                decided.plan_id,
+                format!(
+                    "The user {verdict} approval {} for task {}.",
+                    decided.approval_id,
+                    decided.task_id.as_deref().unwrap_or("-")
+                ),
+            ));
+        } else {
+            return Err(api_error(ApiErrorCode::NotFound, "unknown intervention"));
+        }
+        let request_id = new_id("intervention-answer")?;
+        let result = serialized(AcceptedResult {
+            request_id,
+            accepted: true,
+        })?;
+        self.remember("interventions.answer", &p.idempotency_key, &digest, &result)?;
+        if let Some((plan_id, text)) = notify {
+            let controller = self.controller(&plan_id)?;
+            let message_id = new_id("message")?;
+            self.spawn_turn(controller, message_id, text);
+        }
+        Ok(result)
     }
 
     async fn cancel_tasks(
@@ -637,10 +822,8 @@ impl ApiBackend for Phase1Api {
             ApiMethod::ArtifactsRead => self.artifacts_read(params(value)?),
             ApiMethod::RunsInspect => self.runs_inspect(params(value)?),
             ApiMethod::RunsCancel => self.runs_cancel(params(value)?).await,
-            // 사용자 개입(질문·사용자 경로 승인)은 MASTER `ask_user`·VALIDATION 연결 뒤 채웁니다 (§17).
-            ApiMethod::InterventionsList => serialized(InterventionsListResult {
-                interventions: Vec::new(),
-            }),
+            ApiMethod::InterventionsList => self.interventions_list(params(value)?),
+            ApiMethod::InterventionsAnswer => self.interventions_answer(params(value)?).await,
             ApiMethod::RnStatus => serialized(RnStatusResult {
                 available: false,
                 health: None,
