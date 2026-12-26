@@ -55,6 +55,7 @@
 | OD-31 | 기본 예산 Profile | 설정에 `budgetProfiles`가 없으면 `default` 하나를 씁니다: 제어 한도 `ControlLimits::default()`(Provider 동시 1, 위임 깊이 3, Plan Task 32, 실행 재시도 1, 재작업 2), Run 1800초, 대기 3600초, 비용 상한 없음 | 권장안 | 적용 |
 | OD-32 | H1 시험 구성 | 마스터와 Worker 모두 Claude `haiku`(H0 D6 기본 마스터 Provider, D10 가벼운 모델). `TELOS_H1_PROVIDER`·`TELOS_H1_MODEL`로 바꿉니다. 재시작 B의 미완 Run은 마스터 대신 Core(`Actor::User`)가 시작해 시점을 고정합니다 | 권장안 | 적용 |
 | OD-33 | Phase 1 Daemon 구성 | `telos-weaver serve`는 `--policy`가 없으면 Phase 1 Daemon(API `1.0`), 있으면 Phase 0 구성. Worker 기본 틀은 마스터와 같은 Provider의 `providers.<id>.models` 첫 모델, 출력 하나(`answer`, 텍스트), Git 저장소면 Task별 Git Worktree 쓰기·`workspace-write`, 아니면 Workspace 없음·`read-only`, Turn 제한 1800초. Task MCP 자격은 상태 디렉터리 `task-mcp/`에 Run마다 파일 하나, Core 재시작 뒤 이어 쓰지 않음. 시작 때 세 Provider CLI를 동시에 탐지 | 권장안 | 적용(`6f04d88`) |
+| OD-34 | 마스터 제어 Turn과 동시 실행 상한 | 마스터 제어 Turn(`role: master`)은 Provider 동시 실행 수에 세지 않고 대기열에도 넣지 않습니다. 기본 상한 1(OD-31)에서 마스터와 Worker가 같은 Provider를 쓰면 Worker가 승인·자식을 기다리는 동안 마스터가 판단하지 못했기 때문입니다(§13.2 제어용 여유). Worker끼리는 상한을 지킵니다. 마스터 Turn은 Plan마다 한 번에 하나입니다 | 권장안 | 적용(`a14d280`) |
 
 ## 변경 기록
 
@@ -66,3 +67,4 @@
 | 2026-12-27 | OD-06 추가(PH1-VALIDATION을 Antigravity CLI로), OD-04에서 PH1-VALIDATION 제외 | `claude-opus-5.5/session-c9336d2c` |
 | 2026-12-27 | OD-33 추가(Phase 1 Daemon 구성) | `claude-opus-5.5/session-c9336d2c` |
 | 2026-12-27 | OD-07 추가(PH1-EXT를 Antigravity CLI로), OD-04에서 PH1-EXT 제외 | `claude-opus-5.5/session-c9336d2c` |
+| 2026-12-27 | OD-34 추가(마스터 제어 Turn과 동시 실행 상한) | `claude-opus-5.5/session-c9336d2c` |

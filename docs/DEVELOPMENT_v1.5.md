@@ -1,7 +1,7 @@
 # TelosWeaver — 범용 멀티 에이전트 오케스트레이터 설계 및 기능 명세 (v1.5)
 
 > **프로젝트명:** TelosWeaver (`telos-weaver`)  
-> **문서 버전:** 1.5 (개정 1.5.19)  
+> **문서 버전:** 1.5 (개정 1.5.20)  
 > **작성일:** 2026-10-23  
 > **수정일:** 2026-12-27  
 > **문서 유형:** 제품 범위·아키텍처·실행 계약·기능 요구사항·개발 및 검증 계획  
@@ -52,6 +52,7 @@
 | v1.5.17 | 2026-12-27 | PH1-CONTEXT 구현 규칙: Snapshot의 환경·지침·입력·설정 출처와 차단 판정, Capsule 지정·기본 생성, Prompt의 지침·자료 구분과 본문 상한(§6.1). Run별 최종 설정 `ContextSnapshot.resolvedConfig`(REQ1-005) |
 | v1.5.18 | 2026-12-27 | PH1-HOST·PH1-MASTER H1 범위 구현 규칙: 마스터 Turn은 제어용 Task의 새 Revision이고 Core만 준비, 결정 집행의 멱등 범위·현재 마스터 Run 확인·집행 kind(§4.1). 실행 시작의 설정 Digest 비교·실행 폴더·Prompt 구성, 이벤트 검사와 누적 상한, 성공 Run의 출력 수집과 출력 계약 미충족 실패(§7.3). Adapter에 Native Session ID 전달(§8.1). 프로세스 증거가 없을 때의 재시작 처리(§14.3). `Scheduler::prepare_control_turn`(REQ1-006, §4.1) |
 | v1.5.19 | 2026-12-27 | PH1-MCP·PH1-VALIDATION·PH1-HOST(H2 일부) 구현 규칙: Task MCP 자격 파일 내용·폐기·멱등 범위·취소 범위·보고 Artifact, stdio 하위 명령의 도구 목록과 오류 표시(§9.2). 이름 붙인 명령의 이중 허용 검사·고정 Revision 임시 Worktree·판정 분류·근거 Artifact, 사용자 전용 `human` 검증(§11.1). 승인 요청의 정책 Digest 고정·마스터 결정 제한·소비 직전 재검사·철회 기록(§11.2). Local API `1.0`의 버전 고정·연결 범위별 메서드 제한·Phase 1 메서드 동작·느린 구독자 처리, `serve` 기본값과 Daemon 구성(§17). `PHASE1_API_PROTOCOL_VERSION`(REQ1-007, §17) |
+| v1.5.20 | 2026-12-27 | H2 구현 규칙: 마스터 결정 여덟 kind의 Phase 1 집행(검증 대상 선택·완료 판정 결과·질문·`answer_action` 제한)과 마스터 입력의 대기 승인·열린 질문(§4.1). Provider 승인 요청의 현재 처리와 남은 기록·기한(§4.3). 마스터 제어 Turn은 Provider 동시 실행 수에 세지 않음(§13.2, OD-34). 개입 목록·응답의 대상과 답 형식, `human` 검증 확정, 마스터 알림(§17) |
 
 ## 목차
 
@@ -226,7 +227,8 @@ Plan별 활성 마스터 제어권은 하나입니다. 재개·교체 시 `contr
 
 마스터 실행은 Plan의 제어용 Task(`type: general`, `role: master`)로 기록하여 같은 Task/Run·Adapter 계약을 사용합니다. 제어용 Task의 수명은 Worker 완료 의존성과 분리하고, 마스터의 자식 대기가 Worker 실행을 막지 않도록 제어 슬롯과 실제 프로세스 상한을 함께 적용합니다.
 
-**마스터 구현(PH1-MASTER, REQ1-006):** 제어용 Task의 ID는 `<plan>-master`이며 마스터 Turn 하나가 그 Task의 새 Revision 하나입니다. Turn 준비(`Scheduler::prepare_control_turn`)는 Core(`Actor::User`)만 할 수 있고, Task가 Ready·Executed·Failed일 때 Revision을 올려 목표를 이번 Turn 입력(Plan 상태·사용자 메시지·응답 형식)으로 바꾼 뒤 Ready로 둡니다. 이전 마스터 Session이 있으면 `resume`, 없으면 `fresh`로 실행합니다. 결정 JSON은 Run의 답변 글에서 읽고 코드 블록으로 감싼 것도 받습니다. 결정은 최신 Revision의 마지막 마스터 Run에서 나온 것만 집행하며, 멱등 범위는 `master-decision`, Digest는 결정 인자 Digest(§4.3)입니다. Phase 1 H1 범위에서 집행하는 종류는 `create_tasks`(마스터 이름으로 등록하고 Plan Revision을 올림)·`request_run`·`request_cancel`이며 나머지는 거부합니다. 적용 결과는 멱등 기록과 Journal `DecisionApplied`로 남기고, 마스터 상태는 메모리에 두지 않고 저장소에서 다시 읽습니다.
+**마스터 구현(PH1-MASTER, REQ1-006):** 제어용 Task의 ID는 `<plan>-master`이며 마스터 Turn 하나가 그 Task의 새 Revision 하나입니다. Turn 준비(`Scheduler::prepare_control_turn`)는 Core(`Actor::User`)만 할 수 있고, Task가 Ready·Executed·Failed일 때 Revision을 올려 목표를 이번 Turn 입력(Plan 상태·사용자 메시지·응답 형식)으로 바꾼 뒤 Ready로 둡니다. 이전 마스터 Session이 있으면 `resume`, 없으면 `fresh`로 실행합니다. 결정 JSON은 Run의 답변 글에서 읽고 코드 블록으로 감싼 것도 받습니다. 결정은 최신 Revision의 마지막 마스터 Run에서 나온 것만 집행하며, 멱등 범위는 `master-decision`, Digest는 결정 인자 Digest(§4.3)입니다. H1 범위에서는 `create_tasks`(마스터 이름으로 등록하고 Plan Revision을 올림)·`request_run`·`request_cancel`만 집행했고, H2부터 여덟 kind를 모두 집행합니다(아래). 적용 결과는 멱등 기록과 Journal `DecisionApplied`로 남기고, 마스터 상태는 메모리에 두지 않고 저장소에서 다시 읽습니다.
+**나머지 결정 집행(PH1-MASTER H2):** Task를 가리키는 결정은 Task가 Plan에 있고 Revision이 현재와 같아야 합니다. `request_validation`은 검증 ID 목록이 비면 필수 검증 전부를 고르고, 검증 대상은 지정 Run이 그 Revision에서 낸 출력 가운데 검증 계약의 대상 출력 이름에 맞는 Version입니다. `request_rework`·`propose_completion`은 Scheduler에 넘기며, 완료 조건(필수 검증·결과 승인)을 아직 채우지 못한 완료 제안은 거부하지 않고 `completionEvaluated{completed: false}`로 돌려줍니다. `ask_user`는 Plan마다 `<Plan ID>-q<번호>` 질문을 열고, 질문과 답은 각각 한 번만 기록합니다. `answer_action`은 이 Plan에서 답을 기다리는 Provider 승인 요청에만, 행위가 현재 정책의 `masterApprovableActions`에 있을 때만 집행하고 그 밖은 `user_decision_required`로 거부합니다. 마스터 Turn 입력의 Plan 상태에는 답을 기다리는 Provider 승인 요청(`pendingApprovals`)과 열린 질문(`openQuestions`)이 들어갑니다.
 
 ### 4.2 구조화 결정 계약
 
@@ -270,6 +272,7 @@ Core 집행 순서는 **호출자·소유권 확인 → Schema·Plan Revision·E
 마스터가 판단해도 사용자의 권한 상한을 바꾸지 못합니다. 승인 주체는 `user` 또는 위임받은 `master`로 기록합니다. 원본 브랜치 반영·외부 변경은 별도 행위 정책을 적용하며, 사용자가 위임한 범위와 사용자 전용 결정을 구분합니다. 포괄적인 승인 생략 옵션을 기본값으로 삼지 않습니다.
 
 **Provider 승인 요청(H0 계약 `ProviderApprovalRequest`):** Worker Run 중 Provider의 승인 요청(`approval_required`, 대상·인자 Digest 포함)은 Core가 요청 ID를 발급해 기록하고 경로를 정합니다. 응답 경로가 없으면 `unanswerable`로 거부·재계획하고, 최종 권한의 `masterApprovableActions`에 있는 행위면 마스터가 `answer_action`으로, 그 밖은 사용자에게 올립니다. 기한이 지나면 거부로 처리하며, 응답은 `ApprovalDecision`으로 기록한 뒤 실행 직전 대상·Digest·정책을 다시 확인해 Adapter에 전달합니다. Provider 승인 요청의 행위(`action`)는 `command_execution`(명령 실행)·`file_change`(파일 변경)·`mcp_tool_call`(MCP 도구 호출)·`permissions`(권한 확장)·`tool_use`(그 밖의 도구) 중 하나이며(`telos_schema::approval_actions`), 마스터가 대신 승인할 수 있는 Provider 행위도 같은 낱말로 적습니다. 인자 Digest(`argsDigest`)는 Provider가 보낸 인자 JSON을 객체 키 순서로 정렬한 압축 표기의 SHA-256(`sha256:<hex>`)이며 Adapter와 Core가 같은 함수(`telos_schema::args_digest`)로 계산합니다(REQ1-003).
+**현재 처리(PH1-HOST H2 일부):** 실행 감독은 응답 가능한 승인 요청을 Run이 끝나거나 답할 때까지 메모리에 두고, 마스터(`answer_action`)나 사용자(`interventions.answer`)의 답을 그 Run의 Adapter로 보냅니다. 응답의 `ApprovalDecision` 기록, 기한 처리, 전달 직전 재확인, 요청이 왔을 때 마스터 Turn 자동 시작은 아직 하지 않습니다(SB-27). Core가 다시 시작하면 대기 요청은 사라지고 그 Run은 재조정 대상입니다(§14.3).
 
 ## 5. 공통 도메인 및 Task·Artifact 계약
 
@@ -1060,7 +1063,7 @@ Run에 최종 설정, 각 항목의 출처, Policy Revision과 해시를 저장�
 
 초기 설정 제안은 `providerConcurrency=1`, `maxDelegationDepth=3`, `maxPlanTasks=32`, `executionRetryLimit=1`, `reworkLimit=2`입니다. 제품에서 검증된 권장 수치가 아니라 PoC 시작값이며 설정으로 바꿀 수 있습니다. Timeout은 작업 프로파일별 필수 양수로 지정하고 전 작업에 동일한 짧은 값을 강제하지 않습니다.
 
-마스터 판단 자체에도 예산을 부여하고 Worker가 전부 소진하지 못하도록 제어용 여유를 예약합니다. 남은 예산을 초과하는 새 작업은 거부·축소·사용자 요청 중 하나로 처리합니다.
+마스터 판단 자체에도 예산을 부여하고 Worker가 전부 소진하지 못하도록 제어용 여유를 예약합니다. 마스터 제어 Turn(`role: master`)은 Provider 동시 실행 수에 세지 않고 대기열에도 넣지 않으므로, Worker가 승인·자식을 기다리는 동안에도 마스터가 판단할 수 있습니다(OD-34). 남은 예산을 초과하는 새 작업은 거부·축소·사용자 요청 중 하나로 처리합니다.
 
 **예산 계약(H0 계약 `BudgetProfile`·`BudgetLedger`):** Profile은 위 상한, Run·대기·Plan 시간, 토큰·비용 상한, 정확한 비용 필수 여부, 마스터 예약분(Task 수·토큰)을 가집니다. 장부는 Plan별 예약·소비와 토큰 계측 가능 여부를 기록하고, Worker 요청은 마스터 예약분을 뺀 범위에서만 예약합니다. 정확한 비용이 필수인 Plan은 사용량을 계측할 수 없으면 시작하지 않습니다.
 
@@ -1203,6 +1206,8 @@ Extension은 TypeScript로 구현하며 Rust Core의 코드를 직접 포함하�
 **Local Core API(H0 계약 `api`):** Phase 1 메서드는 `plans.create`·`plans.inspect`·`plans.cancel`·`plans.message`, `tasks.inspect`·`tasks.cancel`·`tasks.tool`(Task MCP 중계), `artifacts.read`(Base64 조각, 한 번에 512 KiB 이하), `interventions.list`·`interventions.answer`(질문·사용자 경로 승인), `journal.subscribe`·`journal.unsubscribe`(`journal.entry` 알림), `rn.status`·`rn.send`(통제된 RPC 전송, 중복·TTL)입니다. 변경 요청은 모두 멱등 키를 받습니다. 재접속은 `plans.inspect`의 Snapshot과 `cursor`로 하고, 커서가 보존 범위 밖이면 `cursor_expired`를 받아 Snapshot부터 다시 받습니다. `core.hello`는 프로젝트 API 토큰이면 Client 범위, Run 범위 Task MCP 자격이면 그 Run의 `tasks.tool`만 허용하는 범위로 연결하고 `HelloResult.scope`로 알립니다. 구현 전 메서드는 `unsupported_method`로 답합니다. API 버전 상향(`1.0`, H0 D13)은 HOST·EXT가 새 메서드를 연결하는 같은 변경에서 합니다.
 
 **Local API 1.0 구현(PH1-HOST H2 일부, REQ1-007):** Phase 1 Daemon의 프로토콜 버전은 `1.0`(`PHASE1_API_PROTOCOL_VERSION`)이며 다른 버전의 요청은 거부합니다. Phase 0 구성(`--policy`)은 `0.2`를 그대로 씁니다. Task MCP 범위 연결은 `tasks.tool`만, Client 범위 연결은 `tasks.tool`을 뺀 메서드만 부를 수 있고 어기면 `forbidden`입니다. 변경 요청의 멱등 범위는 `(메서드, 멱등 키)`입니다. `plans.create`의 Plan ID는 멱등 키에서 정해지고, Plan을 만든 뒤 첫 마스터 Turn을 시작합니다. `plans.message`는 Plan마다 한 번에 하나씩 마스터 Turn으로 처리하고 Turn이 끝나거나 실패하면 Journal에 제어 항목을 남깁니다. `plans.inspect`의 `cursor`는 상태를 읽기 전의 마지막 Journal 순번입니다. 취소 메서드는 사용자 주체로 Scheduler에 넘깁니다. `journal.subscribe`와 `runs.subscribe`는 저장된 항목을 커서 뒤부터 보낸 다음 새 항목을 이어 보내고, 보낼 큐가 차면 5초까지 기다린 뒤에도 못 보내면 느린 구독자로 닫습니다. `interventions.*`·`rn.*`은 해당 모듈을 연결할 때까지 빈 목록·`available: false`·`unsupported_method`로 답합니다.
+
+**개입 구현(PH1-HOST H2 일부):** `interventions.list`는 Plan의 열린 질문(`question`), `Pending` 승인 기록(`approval`, `approvalId` 포함), 답을 기다리는 Provider 승인 요청(`approval`, ID `provider:<요청 ID>`)을 보여 주고, 없는 Plan은 `not_found`입니다. `interventions.answer`는 질문에 보기 안의 `choice` 또는 비어 있지 않은 `text`를, 승인에는 `approval` 답만 받습니다. 승인 기록은 사용자 결정으로 기록하고, 실행 중인 `human` 검증의 승인이면 검증 판정까지 확정합니다. 질문의 답과 승인 결정은 새 마스터 Turn으로 알립니다. 이미 답한 질문·결정한 승인은 `conflict`, 모르는 ID는 `not_found`입니다.
 
 **Daemon 구성(OD-33):** `telos-weaver serve`는 `--policy`가 없으면 Phase 1 Daemon으로 시작합니다. 상태는 사용자 상태 디렉터리(Windows `LOCALAPPDATA`, Linux `XDG_STATE_HOME`)의 `telos-weaver/<프로젝트 키>`, 사용자 설정은 사용자 설정 디렉터리(Windows `APPDATA`, Linux `XDG_CONFIG_HOME`)의 `telos-weaver/config.toml`입니다. 시작 때 세 Provider CLI를 동시에 탐지하고 시작 대조(§14.3)를 마친 뒤 Local API를 엽니다. Worker 기본 틀은 마스터와 같은 Provider의 첫 설정 모델이고, 프로젝트가 Git 저장소면 Task별 Git Worktree 쓰기, 아니면 Workspace 없는 읽기 전용입니다.
 

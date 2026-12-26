@@ -36,9 +36,9 @@ H0에서 각 `mod.rs`에 공개 Trait과 오류 타입만 두었습니다(Spec �
 | `config` | `ConfigService`(동기), 구현 `FileConfigService`, 함수 `resolve_for_task`·`effective_permissions` | 사용자·프로젝트 TOML 합성, 출처·Digest, 권한 교집합, Host 귀속 거부, 설치 항목 소유권. **구현됨(라이브러리)** | §13.1 | PH1-CONFIG | CFG-01~03 |
 | `execution` (Phase 1) | `HostExecutor`(`RunExecutor` 구현), `LaunchBoard`·`LaunchDefaults`·Provider별 Launcher, `AdapterCatalog`(`ProviderCatalog` 구현) | 설정 Digest 확인 뒤 Adapter 실행, 이벤트 검사·저장·사용량, 고정·Diff·출력 등록·출력 계약 검사, 종료 보고, 취소·종료. **구현됨(라이브러리, H1 범위)**. 프로세스 증거·승인 라우팅은 H2 | §7, §14.3 | PH1-HOST | AGENT-02, SESS-01~03·05 |
 | `policy` (Phase 1) | 구현 `ConfigPolicy`(`SchedulerPolicy`·`TrustedLookup`) | 설정의 권한 상한·모델·예산 Profile 검사, Session 재사용 범위 | §13 | PH1-MASTER | TASK-02 |
-| `master` (Phase 1) | `PlanController`, `PlanDeps`·`PlanSettings` | 제어용 Task Turn, 결정 JSON 해석, 멱등 집행(`create_tasks`·`request_run`·`request_cancel`). **구현됨(라이브러리, H1 범위)** | §4 | PH1-MASTER | MASTER-01~04 |
-| `integration` | `Phase1Core`, `phase1_adapters`, `Phase1Daemon` | Phase 1 모듈 조립과 재시작 복구, `serve` 기본 Daemon(상태·설정 위치, CLI 탐지, Local API `1.0`) | §17, §19.6 | INTEGRATION | — |
-| `api` (Phase 1) | `ApiBackend`·`IntoApiBackend`, 구현 `Phase0Api`·`Phase1Api` | 버전별 백엔드, 연결 범위(Client·Task MCP)별 메서드 제한, Plan·Task·Artifact·Journal 메서드, 구독 커서와 `cursor_expired`. **구현됨(H2 일부)**, 개입·RN 메서드는 다음 단계 | §17 | PH1-HOST | UI-01~03, SAFE-08 |
+| `master` (Phase 1) | `PlanController`, `PlanDeps`·`PlanSettings` | 제어용 Task Turn, 결정 JSON 해석, 여덟 kind 멱등 집행(검증·재작업·완료 판정·사용자 질문·Provider 승인 답 포함), 질문 기록(`questions`). **구현됨** | §4 | PH1-MASTER | MASTER-01~04 |
+| `integration` | `Phase1Core`(`plan_deps`), `phase1_adapters`, `Phase1Daemon` | Phase 1 모듈 조립(검증·승인 서비스 포함)과 재시작 복구, `serve` 기본 Daemon(상태·설정 위치, CLI 탐지, Local API `1.0`) | §17, §19.6 | INTEGRATION | — |
+| `api` (Phase 1) | `ApiBackend`·`IntoApiBackend`, 구현 `Phase0Api`·`Phase1Api` | 버전별 백엔드, 연결 범위(Client·Task MCP)별 메서드 제한, Plan·Task·Artifact·Journal 메서드, 구독 커서와 `cursor_expired`, 개입 목록·응답. **구현됨(H2 일부)**, RN 메서드는 다음 단계 | §17 | PH1-HOST | UI-01~03, SAFE-08 |
 
 `policy`의 나머지 정책(경로·명령·예산 잔액 조회)과 `master`의 미집행 kind 5종(Worker 요청 응답·검증·재작업·사용자 질문·완료 판정)은 PH1-MASTER, `api` Phase 1 확장과 Daemon 연결은 PH1-HOST가 H2에서 맡습니다.
 

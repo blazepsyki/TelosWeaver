@@ -53,6 +53,7 @@
 | SB-15 | 전체 | macOS | 범위 밖 | Phase 0 대상 아님 | 대상 플랫폼 추가 결정 |
 | SB-25 | Core | 검증 종류 `assertion`·`ai-review`·`visual`·`custom`, `schema`의 전체 JSON Schema 평가 | 미구현(P1) | Spec §11.1 P1 범위. `schema`는 JSON 해석·`expectedType`·`requiredKeys`만 검사([PH1-VALIDATION 증거](phase-1/evidence/PH1-VALIDATION/README.md) §3) | Phase 2 검증 확장 |
 | SB-26 | Core(Windows) | 다중 호출 프록시 실행 파일(`rustup`의 `cargo.exe` 등)을 검증 명령으로 실행 | 미지원 | `runtime/windows.rs`가 실행 경로를 정규화해 `argv[0]`이 대상 파일 이름으로 바뀌어 프록시가 `rustup`으로 동작(PH1-VALIDATION 증거 §6) | 정규화 전 이름을 `argv[0]`에 유지 |
+| SB-27 | Core | Provider 승인 요청의 `ApprovalDecision` 기록·기한 처리·전달 직전 재확인, 요청 도착 때 마스터 Turn 자동 시작 | 미구현 | 지금은 실행 감독이 메모리에 두고 답을 Adapter로 바로 보냄(Spec §4.3 현재 처리, [H2 Core 증거](phase-1/evidence/PH1-INTEGRATION/H2_CORE.md) §3). 기본 실행 설정(OD-30)은 Codex 승인 거부·Claude 위험 도구 차단이라 요청이 드묾 | 승인 기록과 기한 감시 추가 |
 
 ### 3.3 확장·환경
 
