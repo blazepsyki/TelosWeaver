@@ -381,12 +381,38 @@ impl std::error::Error for RunEventViolation {}
 /// 끝난 Run의 전체 이벤트가 순서·Payload·종료 규칙을 지키는지 검사합니다.
 /// Provider 담당은 자기 Adapter가 만든 이벤트를 이 함수로 Contract 시험합니다.
 pub fn check_run_events(events: &[ProviderEvent]) -> Result<RunTermination, RunEventViolation> {
-    let first = events.first().ok_or(RunEventViolation::Empty)?;
-    let mut termination = None;
-    let mut turn_finished = false;
+    let mut checker = RunEventChecker::default();
+    for event in events {
+        checker.push(event)?;
+    }
+    checker.finish()
+}
 
-    for (index, event) in events.iter().enumerate() {
-        if event.run_id != first.run_id {
+/// 이벤트를 하나씩 받으며 [`check_run_events`]와 같은 규칙을 검사합니다.
+/// 받은 이벤트 수와 상관없이 이벤트 하나마다 일정한 시간이 듭니다.
+#[derive(Debug, Clone, Default)]
+pub struct RunEventChecker {
+    run_id: Option<String>,
+    count: usize,
+    termination: Option<RunTermination>,
+    turn_finished: bool,
+    last_kind: Option<ProviderEventKind>,
+}
+
+impl RunEventChecker {
+    /// 지금까지 받은 이벤트 수입니다.
+    pub fn len(&self) -> usize {
+        self.count
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.count == 0
+    }
+
+    /// 다음 이벤트를 검사합니다. 규칙을 어기면 상태를 바꾸지 않고 오류를 돌려줍니다.
+    pub fn push(&mut self, event: &ProviderEvent) -> Result<(), RunEventViolation> {
+        let index = self.count;
+        if self.run_id.as_deref().is_some_and(|id| id != event.run_id) {
             return Err(RunEventViolation::MixedRun { index });
         }
         let expected = index as u64 + 1;
@@ -403,10 +429,10 @@ pub fn check_run_events(events: &[ProviderEvent]) -> Result<RunTermination, RunE
                 message: e.to_string(),
             }
         })?;
-        if termination.is_some() {
+        if self.termination.is_some() {
             return Err(RunEventViolation::EventAfterTermination { index });
         }
-        if turn_finished
+        if self.turn_finished
             && !matches!(
                 event.kind,
                 ProviderEventKind::Usage
@@ -421,21 +447,33 @@ pub fn check_run_events(events: &[ProviderEvent]) -> Result<RunTermination, RunE
         }
         match payload {
             ProviderEventPayload::ProcessExited(_) => {
-                termination = Some(RunTermination::ProcessExited)
+                self.termination = Some(RunTermination::ProcessExited)
             }
             ProviderEventPayload::Error(ErrorPayload { terminal: true, .. }) => {
-                termination = Some(RunTermination::TerminalError)
+                self.termination = Some(RunTermination::TerminalError)
             }
-            ProviderEventPayload::TurnFinished(_) => turn_finished = true,
+            ProviderEventPayload::TurnFinished(_) => self.turn_finished = true,
             _ => {}
         }
+        if self.run_id.is_none() {
+            self.run_id = Some(event.run_id.clone());
+        }
+        self.count += 1;
+        self.last_kind = Some(event.kind);
+        Ok(())
     }
 
-    match termination {
-        Some(termination) => Ok(termination),
-        None if events.last().map(|e| e.kind) == Some(ProviderEventKind::TurnFinished) => {
-            Ok(RunTermination::TurnFinished)
+    /// 받은 이벤트가 끝난 Run으로 완결되는지 확인합니다.
+    pub fn finish(&self) -> Result<RunTermination, RunEventViolation> {
+        if self.count == 0 {
+            return Err(RunEventViolation::Empty);
         }
-        None => Err(RunEventViolation::MissingTermination),
+        match self.termination {
+            Some(termination) => Ok(termination),
+            None if self.last_kind == Some(ProviderEventKind::TurnFinished) => {
+                Ok(RunTermination::TurnFinished)
+            }
+            None => Err(RunEventViolation::MissingTermination),
+        }
     }
 }
