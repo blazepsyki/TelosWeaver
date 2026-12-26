@@ -68,6 +68,11 @@ impl ConfigPolicy {
             .map_err(|e| format!("configuration could not be resolved: {e:?}"))
     }
 
+    /// 지금 정책 Revision(설정 Digest)입니다. Run 승인과 마스터 결정 검사가 같은 값을 씁니다.
+    pub fn revision(&self) -> Result<String, String> {
+        self.config().map(|config| config.digest)
+    }
+
     /// 지금 설정의 권한 상한입니다.
     pub fn permissions(&self) -> Result<PermissionSet, String> {
         let config = self.config()?;

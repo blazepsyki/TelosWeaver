@@ -1176,6 +1176,11 @@ impl TaskScheduler {
             intent: intent.clone(),
         }])?;
 
+        // Core는 요청의 Core Session ID로 소유권을 확인했습니다. Adapter는 Provider의 Native Session ID로
+        // 재개·분기하므로 전달하는 문맥에서만 바꿉니다 (REQ1-006, §8.1).
+        if let Some(source) = &used_source {
+            context.session.source_session_id = Some(source.native_session_id.clone());
+        }
         match self.executor.start(&task.spec, &context, &snapshot).await {
             Ok((started, evidence)) => {
                 let mut writes = Vec::new();
@@ -2146,6 +2151,45 @@ impl Scheduler for TaskScheduler {
         }
         self.commit(writes)?;
         Ok(report)
+    }
+
+    async fn prepare_control_turn(
+        &self,
+        actor: Actor,
+        task_id: &str,
+        objective: &str,
+    ) -> Result<TaskRecord> {
+        let _gate = self.gate.lock().await;
+        if !matches!(actor, Actor::User) {
+            return Err(forbidden("only the core prepares master turns"));
+        }
+        let store = self.store.as_ref();
+        let mut work = self.work();
+        let task = work.load_task(store, task_id)?;
+        if task.spec.agent.role != "master" {
+            return Err(invalid(task_id, "only master control tasks take turns"));
+        }
+        if !matches!(
+            task.status,
+            TaskStatus::Ready | TaskStatus::Executed | TaskStatus::Failed
+        ) {
+            return Err(invalid(
+                task_id,
+                format!(
+                    "a master turn follows a finished turn, task is {:?}",
+                    task.status
+                ),
+            ));
+        }
+        work.update(task_id, |record| {
+            record.spec.revision += 1;
+            record.spec.objective = objective.to_string();
+            record.status = TaskStatus::Ready;
+            record.wait = None;
+        })?;
+        let record = work.task(task_id)?.clone();
+        self.commit(work.into_writes())?;
+        Ok(record)
     }
 
     async fn recover(&self) -> Result<RecoveryReport> {

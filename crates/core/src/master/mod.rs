@@ -7,10 +7,13 @@
 //! - 결정의 ID·Plan·Epoch·Policy Revision·마스터 Run은 Core가 채웁니다. 마스터는 `kind`·`payload`·`rationale`만 정합니다.
 //! - 같은 멱등 키·같은 내용은 처음 결과를 `replayed`로 돌려주고 다시 집행하지 않습니다. 같은 키·다른 내용은 거부합니다.
 //! - 집행 결과는 다음 마스터 Turn에 Resume으로 전달합니다(결과 왕복).
-//! - 상태는 메모리에만 둡니다. 영속화·재시작 복구는 P0 범위입니다.
+//! - [`MasterController`]는 Phase 0 메모리 구현입니다. Phase 1은 [`PlanController`]가 Plan·결정을 저장소에 두고
+//!   Scheduler로 집행합니다(PH1-MASTER).
 
 mod controller;
 mod output;
+mod plan;
 
 pub use controller::{MasterController, MasterSettings, MasterTurn, PlanTaskView, RunExecutor};
 pub use output::{MasterOutput, master_prompt, parse_master_output};
+pub use plan::{PlanController, PlanDeps, PlanError, PlanSettings, PlanTurn};

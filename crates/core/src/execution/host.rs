@@ -47,7 +47,7 @@ const DRAIN_TIMEOUT: Duration = Duration::from_secs(20);
 #[derive(Debug, Clone)]
 pub struct HostConfig {
     pub project_root: PathBuf,
-    /// `none` Workspace Run의 빈 실행 폴더를 둘 곳(Run ID별 하위 폴더)입니다.
+    /// `none` Workspace Run의 실행 폴더를 둘 곳(Task별 하위 폴더)입니다.
     pub scratch_dir: PathBuf,
 }
 
@@ -183,6 +183,20 @@ fn describe(error: &AdapterError) -> String {
     }
 }
 
+/// Task ID를 폴더 이름으로 씁니다. 영문·숫자·`-`·`_` 밖의 글자는 `_`로 바꿉니다.
+fn scratch_name(task_id: &str) -> String {
+    task_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
 /// 목표·제약·기대 출력입니다. 문맥 본문(`render_prompt`)은 뒤에 붙입니다.
 pub fn task_prompt(task: &TaskSpec) -> String {
     let mut text = task.objective.clone();
@@ -300,7 +314,9 @@ impl RunExecutor for HostExecutor {
         {
             Some(cwd) => PathBuf::from(cwd),
             None => {
-                let scratch = inner.config.scratch_dir.join(&context.run_id);
+                // Task별로 같은 폴더를 씁니다. Provider가 Session을 실행 폴더 기준으로 찾으므로(Claude 등)
+                // Run마다 바꾸면 같은 Task의 Resume이 실패합니다.
+                let scratch = inner.config.scratch_dir.join(scratch_name(&task.id));
                 std::fs::create_dir_all(&scratch)
                     .map_err(|e| rejected(format!("scratch folder could not be created: {e}")))?;
                 scratch

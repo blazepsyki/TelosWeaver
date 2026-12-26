@@ -281,6 +281,16 @@ pub trait Scheduler: Send + Sync {
 
     /// Core 시작 때 미완 의도·Run·Lock을 대조합니다 (§14.2, OPS-03).
     async fn recover(&self) -> Result<RecoveryReport, SchedulerError>;
+
+    /// 마스터 제어용 Task(`role: master`)의 다음 Turn을 준비합니다(REQ1-006, §4.1). Core(`Actor::User`)만 부릅니다.
+    /// Turn이 끝난 상태(`Ready`·`Executed`·`Failed`)에서 Revision을 올리고 목표 문장을 바꿔 `Ready`로 둡니다.
+    /// 새 Revision은 새 계약이므로 재작업 상한을 쓰지 않습니다. 실행 중이거나 대조를 기다리면 거부합니다.
+    async fn prepare_control_turn(
+        &self,
+        actor: Actor,
+        task_id: &str,
+        objective: &str,
+    ) -> Result<TaskRecord, SchedulerError>;
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
