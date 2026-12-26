@@ -107,6 +107,7 @@ struct Inner {
     /// 요청 ID → 승인 요청
     approvals: Mutex<HashMap<String, PendingProviderApproval>>,
     approval_service: OnceLock<Arc<StoreApprovalService>>,
+    secrets: OnceLock<Arc<dyn super::SecretSource>>,
     reports: broadcast::Sender<RunReport>,
     requests: broadcast::Sender<PendingProviderApproval>,
 }
@@ -137,6 +138,7 @@ impl HostExecutor {
                 active: Mutex::new(HashMap::new()),
                 approvals: Mutex::new(HashMap::new()),
                 approval_service: OnceLock::new(),
+                secrets: OnceLock::new(),
                 reports: broadcast::channel(256).0,
                 requests: broadcast::channel(64).0,
             }),
@@ -156,6 +158,11 @@ impl HostExecutor {
     /// Provider 승인 요청을 기록할 승인 서비스를 연결합니다. 두 번째 호출은 무시합니다.
     pub fn attach_approvals(&self, service: Arc<StoreApprovalService>) {
         let _ = self.inner.approval_service.set(service);
+    }
+
+    /// 이벤트를 저장하기 전에 가릴 비밀 값의 출처를 연결합니다(Task MCP 토큰 등). 두 번째 호출은 무시합니다.
+    pub fn attach_secrets(&self, source: Arc<dyn super::SecretSource>) {
+        let _ = self.inner.secrets.set(source);
     }
 
     /// 새로 들어온 Provider 승인 요청입니다(기록을 만든 뒤). 마스터 Turn 자동 시작에 씁니다.
@@ -557,14 +564,25 @@ async fn monitor(
     let mut stream = adapter.events(&run_id, 0).ready_chunks(64);
     'collect: while let Some(chunk) = stream.next().await {
         let mut batch = Vec::with_capacity(chunk.len());
+        // 저장 전에 비밀정보를 가립니다(§15.1, SAFE-04). Task MCP 토큰처럼 Core가 아는 값은 그대로 찾습니다.
+        let known = inner
+            .secrets
+            .get()
+            .map(|source| source.secrets())
+            .unwrap_or_default();
         for item in chunk {
-            let Ok(event) = item else {
+            let Ok(mut event) = item else {
                 fault = Some(Fault {
                     limit: false,
                     message: "provider event collection failed",
                 });
                 break;
             };
+            let mut payload = serde_json::Value::Object(std::mem::take(&mut event.payload));
+            super::mask_value(&mut payload, &known);
+            if let serde_json::Value::Object(map) = payload {
+                event.payload = map;
+            }
             let size = serde_json::to_vec(&event).map_or(usize::MAX, |v| v.len());
             if event.run_id != run_id
                 || event.sequence != events.len() as u64 + 1

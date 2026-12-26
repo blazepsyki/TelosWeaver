@@ -183,6 +183,16 @@ impl CoreTaskMcp {
             .set((endpoint.to_owned(), protocol_version.to_owned()));
     }
 
+    /// 살아 있는 Run 자격의 토큰입니다. 실행 감독이 이벤트를 저장하기 전에 가립니다(SAFE-04).
+    pub fn live_tokens(&self) -> Vec<String> {
+        self.grants
+            .lock()
+            .unwrap()
+            .values()
+            .map(|g| g.token.clone())
+            .collect()
+    }
+
     /// `core.hello`의 토큰이 살아 있는 Run 자격이면 그 Run ID를 돌려줍니다.
     pub fn authenticate(&self, token: &str) -> Option<String> {
         let now = crate::integration::timestamp();
@@ -666,5 +676,11 @@ impl TaskMcpService for CoreTaskMcp {
                 Ok(result)
             }
         }
+    }
+}
+
+impl crate::execution::SecretSource for CoreTaskMcp {
+    fn secrets(&self) -> Vec<String> {
+        self.live_tokens()
     }
 }

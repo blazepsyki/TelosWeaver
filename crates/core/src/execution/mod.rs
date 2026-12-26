@@ -8,9 +8,11 @@
 
 mod host;
 mod launch;
+mod mask;
 mod outcome;
 mod supervisor;
 pub use host::*;
 pub use launch::*;
+pub use mask::{SecretSource, mask_text, mask_value};
 pub use outcome::{RunOutcome, assistant_text, run_outcome};
 pub use supervisor::*;

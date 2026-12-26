@@ -54,6 +54,7 @@
 | SB-25 | Core | 검증 종류 `assertion`·`ai-review`·`visual`·`custom`, `schema`의 전체 JSON Schema 평가 | 미구현(P1) | Spec §11.1 P1 범위. `schema`는 JSON 해석·`expectedType`·`requiredKeys`만 검사([PH1-VALIDATION 증거](phase-1/evidence/PH1-VALIDATION/README.md) §3) | Phase 2 검증 확장 |
 | SB-26 | Core(Windows) | 다중 호출 프록시 실행 파일(`rustup`의 `cargo.exe` 등)을 검증 명령으로 실행 | 미지원 | `runtime/windows.rs`가 실행 경로를 정규화해 `argv[0]`이 대상 파일 이름으로 바뀌어 프록시가 `rustup`으로 동작(PH1-VALIDATION 증거 §6) | 정규화 전 이름을 `argv[0]`에 유지 |
 | SB-27 | Core | Provider 승인 요청의 `ApprovalDecision` 기록·기한 처리·전달 직전 재확인, 요청 도착 때 마스터 Turn 자동 시작 | 미검증 | `ph1/sb27`에서 구현(Spec v1.5.21 §4.3, OD-35, [증거](phase-1/evidence/PH1-INTEGRATION/SB27_APPROVALS.md)). 가짜 Provider로만 확인했고 실제 Provider의 승인 요청은 실환경 E2E에서 확인 | 실환경 E2E에서 확인 |
+| SB-28 | Core | 비밀정보 마스킹의 형식 목록 밖 비밀, Local API 토큰, 실제 Provider 출력 확인 | 미검증 | SAFE-04는 Provider 이벤트·검증 로그에 대해 알려진 값과 흔한 형식으로 구현(OD-37, [증거](phase-1/evidence/PH1-INTEGRATION/SAFE04_MASKING.md)). 모양 기반이라 목록 밖 형식은 지나갈 수 있음 | 실환경 출력 확인, 형식 추가 |
 
 ### 3.3 확장·환경
 

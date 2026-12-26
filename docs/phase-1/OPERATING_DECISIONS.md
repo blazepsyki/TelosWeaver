@@ -58,6 +58,7 @@
 | OD-34 | 마스터 제어 Turn과 동시 실행 상한 | 마스터 제어 Turn(`role: master`)은 Provider 동시 실행 수에 세지 않고 대기열에도 넣지 않습니다. 기본 상한 1(OD-31)에서 마스터와 Worker가 같은 Provider를 쓰면 Worker가 승인·자식을 기다리는 동안 마스터가 판단하지 못했기 때문입니다(§13.2 제어용 여유). Worker끼리는 상한을 지킵니다. 마스터 Turn은 Plan마다 한 번에 하나입니다 | 권장안 | 적용(`a14d280`) |
 | OD-35 | Provider 승인 요청의 기한과 마스터 알림 | 응답 기한은 요청을 받은 때부터 30분(`DEFAULT_APPROVAL_TIMEOUT`, `Phase1Options::approval_timeout`으로 바꿈)이고 지나면 거부합니다. Provider 프로세스가 답을 기다리며 오래 멈추지 않게 하면서 사용자가 자리를 비운 짧은 시간은 견디는 값입니다. 마스터 Turn 자동 시작은 현재 정책의 `masterApprovableActions`에 있는 행위일 때만 합니다. 사용자 전용 요청은 마스터가 답할 수 없어 Turn을 쓰지 않고 개입 목록으로만 알립니다 | 권장안 | 적용(SB-27) |
 | OD-36 | Claude 실행 중 승인 기본값 | `LaunchDefaults.claude_live_approval`은 기본 끔입니다. 켜면 Claude 쓰기 Run을 `--permission-prompt-tool stdio`로 시작해 허용·차단 목록(OD-30) 밖의 도구 요청을 승인 요청으로 받습니다(§4.3). 끈 채로 두는 이유는 OD-30의 차단 목록이 이미 위험 도구를 막고, 켜면 사용자가 자리를 비운 동안 Run이 기한(OD-35)까지 멈춰 있기 때문입니다. H3 E2E-14는 켠 설정으로 확인합니다 | 권장안 | 적용(`ph1/e2e`) |
+| OD-37 | 비밀정보 마스킹 범위와 형식 | 대상은 Provider 이벤트와 검증 명령 로그(저장 전)입니다. Worker 출력 Artifact는 작업 결과라 가리지 않습니다. 알려진 값(살아 있는 Task MCP 토큰)은 값 그대로, 흔한 형식(API 키 접두사·`Bearer`·PEM 개인 키·비밀 이름 대입)은 모양으로 찾아 `[masked:<종류>]`로 바꿉니다. 64자리 16진수처럼 Digest와 같은 모양은 모양만으로 가리지 않습니다(Commit·Digest 오탐 방지). 형식 목록은 `execution::mask`에 있고 늘릴 수 있습니다 | 권장안 | 적용(`ph1/safe04`) |
 
 ## 변경 기록
 
@@ -72,3 +73,4 @@
 | 2026-12-27 | OD-34 추가(마스터 제어 Turn과 동시 실행 상한) | `claude-opus-5.5/session-c9336d2c` |
 | 2026-12-27 | OD-35 추가(Provider 승인 요청의 기한과 마스터 알림) | `claude-opus-5.5/session-c9336d2c` |
 | 2026-12-27 | OD-36 추가(Claude 실행 중 승인 기본값) | `claude-opus-5.5/session-c9336d2c` |
+| 2026-12-27 | OD-37 추가(비밀정보 마스킹 범위와 형식) | `claude-opus-5.5/session-c9336d2c` |

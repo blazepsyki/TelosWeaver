@@ -159,6 +159,7 @@ impl Phase1Core {
         host.attach(&(scheduler.clone() as Arc<dyn Scheduler>));
         if let Some(mcp) = &task_mcp {
             mcp.attach(&(scheduler.clone() as Arc<dyn Scheduler>));
+            host.attach_secrets(mcp.clone() as Arc<dyn crate::execution::SecretSource>);
         }
         let approvals = Arc::new(StoreApprovalService::new(
             ApprovalServiceConfig::new(options.project_root.clone()),

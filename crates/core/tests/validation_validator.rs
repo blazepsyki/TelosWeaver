@@ -999,3 +999,41 @@ async fn restart_reopen_store_preserves_validation_jobs_and_evidence() {
         TaskStatus::Verified
     );
 }
+
+/// 명령 출력의 비밀정보는 가린 뒤 근거 로그로 저장합니다 (Spec §15.1, SAFE-04).
+#[tokio::test(flavor = "multi_thread")]
+async fn command_logs_are_masked_before_they_are_stored() {
+    let env = ValidationEnv::plain("val-mask");
+    let helper = toml_escape_path(&helper_binary());
+    env.write_default_user_config(
+        &format!(
+            "\n[commands.leak-cmd]\nprogram = \"{helper}\"\nargs = [\"--pass\", \"API_KEY=abcdefgh12345678 sk-proj-ABCDEFGHIJKLMNOPQRSTUV\"]\nallowedExtraArgs = []\ntimeoutSecs = 30\n"
+        ),
+        &["leak-cmd"],
+    );
+    let contract = command_contract("check-leak", "leak-cmd", &[], &[], true);
+    let spec = task_spec("t1", WorkspaceMode::None, false, vec![contract.clone()]);
+    let (_task, _run_id) = env.register_and_execute(spec).await;
+    let queued = env
+        .validator
+        .start("t1", 1, contract, vec![])
+        .await
+        .unwrap();
+    let finished = env.validator.wait(&queued.validation_id).await.unwrap();
+    assert_eq!(finished.verdict, Some(ValidationVerdict::Passed));
+    let log = env
+        .db
+        .artifact_version(&finished.evidence[0])
+        .unwrap()
+        .unwrap();
+    let text = String::from_utf8(
+        env.artifacts
+            .read(&finished.evidence[0], 0, log.size_bytes as u32)
+            .unwrap(),
+    )
+    .unwrap();
+    assert!(!text.contains("abcdefgh12345678"), "{text}");
+    assert!(!text.contains("sk-proj-ABCDEF"), "{text}");
+    assert!(text.contains("API_KEY=[masked:secret-value]"), "{text}");
+    assert!(text.contains("[masked:api-key]"), "{text}");
+}
