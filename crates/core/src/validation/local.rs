@@ -1286,7 +1286,10 @@ impl Inner {
             ArtifactKind::Text,
             "text/plain",
             frozen_revision.clone(),
-            &collected.log_bytes,
+            // 명령 출력의 비밀정보를 가린 뒤 저장합니다(§15.1, SAFE-04).
+            crate::execution::mask_text(&String::from_utf8_lossy(&collected.log_bytes), &[])
+                .0
+                .as_bytes(),
         ) {
             Ok(vref) => evidence.push(vref),
             Err(err) => {

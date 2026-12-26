@@ -33,6 +33,7 @@ pub const PLAN: &str = "plan-host";
 /// - `hold`: 취소될 때까지 기다린 뒤 취소 종료
 /// - `wait`: [`Fake::release`]를 부를 때까지 기다린 뒤 정상 종료
 /// - `gap`: 순서 번호가 빠진 이벤트
+/// - `say <text>`: 응답 본문으로 `text`를 내고 정상 종료. `$TOKEN`은 그 Run의 Task MCP 토큰(자격 파일)으로 바꿉니다
 /// - `approve <action>`: 응답 가능한 승인 요청(`req-<Run ID>`)을 낸 뒤 답을 받으면 정상 종료. 답은 `answers`에 남습니다
 /// - 마스터 Run(`role: master`): `replies`에서 꺼낸 글을 답합니다. 글의 `$REQUEST`는 Prompt에 보이는 첫 승인 요청 ID로 바꿉니다.
 pub struct Fake {
@@ -155,6 +156,15 @@ impl AgentAdapter for Fake {
                 reply = reply.replace("$REQUEST", request);
             }
             format!("reply {reply}")
+        } else if let Some(text) = task.objective.strip_prefix("say ") {
+            let token = context
+                .task_mcp
+                .as_ref()
+                .and_then(|b| std::fs::read_to_string(&b.credential_file).ok())
+                .and_then(|t| serde_json::from_str::<serde_json::Value>(&t).ok())
+                .and_then(|v| v["token"].as_str().map(str::to_owned))
+                .unwrap_or_default();
+            format!("say {}", text.replace("$TOKEN", &token))
         } else {
             task.objective.clone()
         };
@@ -232,7 +242,10 @@ impl AgentAdapter for Fake {
                     TurnStatus::Cancelled,
                     ProcessTermination::TerminatedOnRequest,
                 )
-            } else if let Some(reply) = mode.strip_prefix("reply ") {
+            } else if let Some(reply) = mode
+                .strip_prefix("reply ")
+                .or_else(|| mode.strip_prefix("say "))
+            {
                 finished_with(
                     &id,
                     TurnStatus::Completed,
