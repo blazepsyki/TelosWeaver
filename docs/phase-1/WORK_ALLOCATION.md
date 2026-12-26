@@ -48,7 +48,7 @@
 | H0 Phase 1 공통 계약 | **통과 확정** (2026-11-16 사용자 확정) | Spec §19.6.2. §5의 10종 계약·Core 공개 인터페이스·Contract 시험, 기준 Commit `bac970e`, [수용 대조표](H0_ACCEPTANCE_MAP.md). 확인은 검토 대행이며 각 담당이 착수 때 재확인(바꿀 점은 §4 변경 요청) |
 | H1 수직 경로 | 통과(2026-12-27, 통합 담당 판정 OD-26) | Spec §19.6.4 3번. 실제 Claude(`haiku`, OD-32)로 마스터 → Worker → Git Worktree → Artifact → 저장 → 재시작. 재시작 A 확정 결과 보존, 재시작 B 미완 Run `NeedsReconciliation`·잠금 유지. Windows·Linux 각 통과(`f7a7d81`). [H1 기록](evidence/PH1-INTEGRATION/H1_VERTICAL.md) |
 | H2 구성 통합 | 진행 중 | VALIDATION·MCP·EXT 통합, Local API `1.0`·Phase 1 Daemon(`6f04d88`), 마스터 여덟 kind·개입·검증 연결(`a14d280`), 실제 Provider Task MCP(Windows Claude·Antigravity, `957016f`). 병합 결과 Windows·Linux 각 Rust 432개·확장 단위 43개·실 Core 1개 통과. 남음: RN 통합, Codex 실환경 Task MCP, Linux 실환경 Task MCP(NAS Provider 재로그인) |
-| H3 Phase 1 수용 | 대기 | Spec §19.2, §18 P0 및 혼합 항목 P0 부분, E2E-01·04·05·06·08·09·13과 E2E-02·07·14의 P0 부분, 별도 코딩·실패 시나리오. 필수 환경 미검증 시 보류 |
+| H3 Phase 1 수용 | 진행 중 | Spec §19.2, §18 P0 및 혼합 항목 P0 부분, E2E-01·04·05·06·08·09·13과 E2E-02·07·14의 P0 부분, 별도 코딩·실패 시나리오. 필수 환경 미검증 시 보류. **실환경 E2E(`b4f276d`, [증거](evidence/PH1-INTEGRATION/H3_E2E.md)):** Windows에서 E2E-01(Claude 초안 → Agy 검토 → 최종), E2E-13(다른 Provider 포크 거부·Agy 포크 → Capsule 대체), E2E-14(Claude 실행 중 승인: 사용자 전용 차단·마스터 자동 Turn), 코딩 경로(Worktree → `cargo test` 검증 → Diff → 완료) 통과. 남음: Linux·Remote SSH 실환경, 나머지 시나리오, 대조표 결과 열 |
 
 ## 4. 계약·공통 파일 변경 요청
 
