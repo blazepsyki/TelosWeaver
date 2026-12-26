@@ -92,7 +92,7 @@
 | `git diff --check` | 2026-12-27 | Windows 11 x64 / Psyki-HOME | 공백·줄바꿈 오류 없음 | 통과(출력 없음) | 0 | 정적 확인 |
 | `npm test`, `TELOS_CORE_EXECUTABLE=... npm run test:core` (통합 담당 실행, `1ae6e57`) | 2026-12-27 | Linux x64 / Psyki-NAS | 단위 시험과 실 Phase 1 Core(Unix Socket) 통과 | 단위 43개 통과, 실패 0개. 실 Core 1개 통과: PID 349601 준비 5,984ms, API `1.0` `client` 범위, health `ok`(세 Provider 포함), `rn.available=false`, 오류·Stub·Journal·재연결 통과 | 0 | 단위·실 Core 연동(모델 호출 없음) |
 | Windows `npm test`·`test:core`·`test:host` 재실행(통합 담당) | 2026-12-27 | Windows 11 x64 / Psyki-HOME | 같은 결과 | 단위 43개, 실 Core 1개, Extension Host 1개 통과. Host 시험 뒤 남은 Core 프로세스 없음 | 0 | 검토 재현 |
-| H2 Core 병합(`a14d280`) 뒤 Windows `npm test`·`test:core`·`test:host`, Linux `npm test`·`test:core` | 2026-12-27 | Windows 11 x64 / Psyki-HOME, Linux x64 / Psyki-NAS | Core가 `interventions.*`를 구현한 뒤에도 통과 | `live-core.cjs`의 개입 기대값을 `unsupported_method`에서 `not_found`(없는 Plan·개입 ID)로 바꿈. 아래 [병합 뒤 결과] 참고 | 0 | 회귀 |
+| H2 Core 병합(`a14d280`) 뒤 Windows `npm test`·`test:core`·`test:host`, Linux `npm test`·`test:core` | 2026-12-27 | Windows 11 x64 / Psyki-HOME, Linux x64 / Psyki-NAS | Core가 `interventions.*`를 구현한 뒤에도 통과 | `live-core.cjs`의 개입 기대값을 `unsupported_method`에서 `not_found`(없는 Plan·개입 ID)로 바꿈. Windows: 단위 43개, 실 Core 1개(준비 4,380ms), Host 1개 통과. Linux(`107b6f8`): 단위 43개, 실 Core 1개(준비 6,074ms) 통과 | 0 | 회귀 |
 
 > 참고: Windows 표준 Sandbox 안에서는 `telos-weaver`의 사용자 전용 Named Pipe ACL(`D:P(A;;GA;;;<user_sid>)`)과 Electron 중첩 Sandbox 제한 때문에 `test:core`·`test:host`가 차단되어 Sandbox 밖에서 실행했습니다. 격리된 임시 프로젝트·임시 `LOCALAPPDATA`/`APPDATA`·임시 VS Code 프로필만 사용했으며 시험 종료 시 시작한 Core PID를 정리했습니다.
 
