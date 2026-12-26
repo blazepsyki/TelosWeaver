@@ -65,7 +65,7 @@ impl RnService {
             runtime,
             state: Mutex::new(State {
                 status: HealthStatus::Degraded,
-                detail: "not configured (the operator policy has no rn section)".into(),
+                detail: "not configured (no rn section in the Phase 0 policy, or no rnExecutable host setting in Phase 1)".into(),
                 client: None,
                 child: None,
                 restarts: 0,

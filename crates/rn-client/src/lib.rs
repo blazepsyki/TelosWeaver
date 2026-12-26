@@ -23,12 +23,16 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
-    time::Duration,
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use serde::{Serialize, de::DeserializeOwned};
 use serde_json::{Value, json};
-use telos_schema::{SecretString, api::MAX_FRAME_BYTES};
+use telos_schema::{
+    DeliveryTier, SecretString,
+    api::{MAX_FRAME_BYTES, RnSendParams, RnSendResult, RnStatusResult},
+    args_digest,
+};
 use tokio::{
     io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader},
     sync::{mpsc, oneshot},
@@ -72,6 +76,55 @@ impl fmt::Display for ClientError {
 }
 
 impl std::error::Error for ClientError {}
+
+impl ClientError {
+    /// Spec §12.3, COMM-08, SAFE-12. Also usable before a client exists.
+    pub fn degraded_status(&self) -> RnStatusResult {
+        let reason = match self {
+            Self::Protocol(_) => "RN RPC 버전 또는 응답 형식이 호환되지 않습니다.",
+            Self::Rejected(e) if e.code == RnErrorCode::UnsupportedProtocolVersion => {
+                "RN RPC 버전이 호환되지 않습니다."
+            }
+            Self::Rejected(_) => "RN이 요청을 거부했습니다.",
+            Self::Timeout => "RN 응답 시간이 초과되었습니다.",
+            Self::Closed => "RN 연결이 끊겼습니다.",
+            Self::Busy => "RN 요청 대기 한도에 도달했습니다.",
+            Self::Unavailable(_) => "RN에 연결할 수 없습니다.",
+        };
+        RnStatusResult {
+            available: false,
+            health: None,
+            message: Some(reason.into()),
+        }
+    }
+}
+
+// Spec §12.2, RN-03, COMM-07. Convert the pinned admission time to the fork's
+// millisecond RFC 3339 format (same civil date conversion as Core and RN).
+fn expiry(admitted_at: SystemTime, ttl: u32) -> Option<String> {
+    let time = admitted_at
+        .checked_add(Duration::from_secs(ttl.into()))?
+        .duration_since(UNIX_EPOCH)
+        .ok()?;
+    let days = (time.as_secs() / 86_400) as i64;
+    let rem = time.as_secs() % 86_400;
+    let z = days + 719_468;
+    let era = z / 146_097;
+    let doe = z % 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    Some(format!(
+        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}.{:03}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60,
+        time.subsec_millis()
+    ))
+}
 
 #[derive(Debug, Clone)]
 pub struct ClientOptions {
@@ -160,6 +213,11 @@ impl RnClient {
     /// `home`(RN 상태 디렉터리)의 RN에 접속해 인증합니다.
     pub async fn connect(home: &Path, options: &ClientOptions) -> Result<Self, ClientError> {
         let info = rpc_info(home)?;
+        if info.rpc_version != RN_PROTOCOL_VERSION {
+            return Err(ClientError::Protocol(
+                "rpc.json의 RPC 버전이 호환되지 않습니다.".into(),
+            ));
+        }
         let token = std::fs::read_to_string(home.join("rpc-token"))
             .map_err(|e| ClientError::Unavailable(format!("rpc-token: {e}")))?;
         let token = token.trim();
@@ -198,6 +256,16 @@ impl RnClient {
                 "RN speaks RPC {}",
                 hello.rpc_version
             )));
+        }
+        if hello.host_id.is_empty()
+            || hello.endpoint.host_id != hello.host_id
+            || hello.endpoint.provider != "telosweaver"
+            || hello.endpoint.native_session_id.is_empty()
+            || hello.endpoint.fingerprint.is_empty()
+        {
+            return Err(ClientError::Protocol(
+                "rn.hello의 Core 메일함 정보가 올바르지 않습니다.".into(),
+            ));
         }
         client.hello = Some(hello);
         Ok(client)
@@ -285,19 +353,27 @@ impl RnClient {
             }
             pending.insert(id.clone(), waiter);
         }
-        let written = self
-            .shared
-            .writer
-            .lock()
-            .await
-            .write_all(line.as_bytes())
-            .await;
-        if written.is_err() {
-            self.shared.pending.lock().unwrap().remove(&id);
+        // §12.3 SAFE-12: a peer that stops reading must not stall the supervisor.
+        // A partial frame cannot be reused after a write timeout.
+        let deadline = tokio::time::Instant::now() + self.timeout;
+        let written = tokio::time::timeout_at(deadline, async {
+            self.shared
+                .writer
+                .lock()
+                .await
+                .write_all(line.as_bytes())
+                .await
+        })
+        .await;
+        if !matches!(written, Ok(Ok(()))) {
             self.shared.close(ClientError::Closed);
-            return Err(ClientError::Closed);
+            return Err(if written.is_err() {
+                ClientError::Timeout
+            } else {
+                ClientError::Closed
+            });
         }
-        match tokio::time::timeout(self.timeout, rx).await {
+        match tokio::time::timeout_at(deadline, rx).await {
             Ok(Ok(result)) => result,
             Ok(Err(_)) => Err(ClientError::Closed),
             Err(_) => {
@@ -307,8 +383,115 @@ impl RnClient {
         }
     }
 
+    async fn checked_health(&self) -> Result<RnHealth, ClientError> {
+        let h: RnHealth = self.request(RnMethod::HealthGet, &json!({})).await?;
+        if h.rpc_version != RN_PROTOCOL_VERSION
+            || h.host_id != self.hello().host_id
+            || h.fork_commit.trim().is_empty()
+            || h.upstream_commit.trim().is_empty()
+        {
+            return Err(ClientError::Protocol(
+                "RN 상태의 버전, Host 또는 Commit 정보가 올바르지 않습니다.".into(),
+            ));
+        }
+        Ok(h)
+    }
+
     pub async fn health(&self) -> Result<RnHealth, ClientError> {
-        self.request(RnMethod::HealthGet, &json!({})).await
+        let health = self.checked_health().await?;
+        if health.status == RnHealthStatus::Degraded {
+            return Err(ClientError::Unavailable(
+                "RN이 통신 장애를 보고했습니다.".into(),
+            ));
+        }
+        Ok(health)
+    }
+
+    /// Local Core API rn.status (§12.1, RN-02, COMM-01/08).
+    pub async fn rn_status(&self) -> RnStatusResult {
+        match self.checked_health().await {
+            Err(error) => error.degraded_status(),
+            Ok(health) => {
+                let available = health.status == RnHealthStatus::Ok;
+                RnStatusResult {
+                    available,
+                    health: Some(health),
+                    message: (!available).then(|| "RN이 통신 장애를 보고했습니다.".into()),
+                }
+            }
+        }
+    }
+
+    /// Local Core API rn.send (§12.2, RN-03, COMM-03/07, SAFE-11/14).
+    /// HOST must reuse the first admission timestamp for every replay of the key.
+    /// P0 only addresses a controlled CLI inbox. A receipt grants no execution rights.
+    pub async fn rn_send(
+        &self,
+        params: &RnSendParams,
+        admitted_at: SystemTime,
+    ) -> Result<RnSendResult, ClientError> {
+        let reject = |code, why: &str| {
+            ClientError::Rejected(RnError {
+                code,
+                message: why.into(),
+                details: None,
+            })
+        };
+        if !(1..=604_800).contains(&params.ttl_secs)
+            || params.text.trim().is_empty()
+            || params.text.len() > 64 * 1024
+            || params.idempotency_key.trim().is_empty()
+            || params.idempotency_key.len() > 256
+            || admitted_at > SystemTime::now()
+        {
+            return Err(reject(
+                RnErrorCode::InvalidParams,
+                "TTL, 최초 접수 시각, 멱등 키 또는 본문이 올바르지 않습니다.",
+            ));
+        }
+        let sender = &self.hello().endpoint;
+        if params.endpoint.host_id != sender.host_id {
+            return Err(reject(
+                RnErrorCode::IdentityMismatch,
+                "수신 Host가 다릅니다.",
+            ));
+        }
+        if params.endpoint.provider != "cli" {
+            return Err(reject(
+                RnErrorCode::Refused,
+                "통제된 CLI 메일함에만 전송할 수 있습니다.",
+            ));
+        }
+        let expires_at = expiry(admitted_at, params.ttl_secs)
+            .ok_or_else(|| reject(RnErrorCode::InvalidParams, "만료 시각이 올바르지 않습니다."))?;
+        // The Local API accepts 256 bytes. RN IDs take at most 128 ASCII bytes.
+        // Exclude payload and TTL so changing either still collides at the fork.
+        let id = args_digest(&json!([sender, params.idempotency_key]));
+        let envelope = MessageEnvelope {
+            message_id: id.clone(),
+            task_id: None,
+            run_id: None,
+            correlation_id: id.clone(),
+            idempotency_key: id.clone(),
+            sender: sender.clone(),
+            recipient: params.endpoint.clone(),
+            tier: DeliveryTier::Pull,
+            expires_at,
+            body_type: MessageBodyType::Text,
+            body: json!(params.text),
+            artifacts: vec![],
+        };
+        self.health().await?;
+        let receipt = self.send(&envelope).await?;
+        if receipt.message_id != id {
+            return Err(ClientError::Protocol(
+                "RN Receipt의 messageId가 요청과 다릅니다.".into(),
+            ));
+        }
+        Ok(RnSendResult {
+            message: MessageRef { message_id: id },
+            receipt: Some(receipt),
+        })
     }
 
     pub async fn providers(&self) -> Result<Vec<ProviderConnector>, ClientError> {

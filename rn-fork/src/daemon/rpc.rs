@@ -257,7 +257,13 @@ impl Daemon {
                 Ok(e) => self.capabilities(&e).await.map(|c| json!(c)),
                 Err(e) => Err(e),
             },
-            RnMethod::MessagesSend => parse(params).and_then(|env| self.send_envelope(env).map(|r| json!(r))),
+            // §12.2/12.5 RN-03, SAFE-11/14: the authenticated Core cannot speak as an agent.
+            RnMethod::MessagesSend => parse::<telos_schema::rn::MessageEnvelope>(params).and_then(|env| {
+                if env.sender != self.core_endpoint() {
+                    return Err(RnRefusal::error(Code::IdentityMismatch, "sender is not the Core mailbox"));
+                }
+                self.send_envelope(env).map(|r| json!(r))
+            }),
             RnMethod::MessagesStatus => {
                 parse::<MessageRef>(params).and_then(|m| self.receipt(&m.message_id).map(|r| json!(r)))
             }
@@ -835,6 +841,10 @@ mod tests {
         assert_eq!(providers.iter().map(|p| p.provider.as_str()).collect::<Vec<_>>(), ["claude", "codex", "agy"]);
         assert!(providers.iter().all(|p| p.version.is_none()));
         assert_eq!(code(&c.call("providers.agy.probe", json!({})).await), "refused");
+        // §12.4 DEC-07, RN-09 through RN-12. Removed entry points stay unavailable after authentication.
+        for method in ["proof", "endpoint", "upgrade", "reason.session.list", "reason.session.send", "__relay"] {
+            assert_eq!(code(&c.call(method, json!({})).await), "unknown_method");
+        }
         assert_eq!(code(&c.call("messages.status", json!({"messageId": "nope"})).await), "not_found");
         assert_eq!(code(&c.call("messages.status", json!({"id": 1})).await), "invalid_params");
         // A second connection says hello again.
@@ -891,9 +901,16 @@ mod tests {
         let refused = c.call("messages.send", envelope("m-claude", &core, &claude.endpoint)).await;
         assert_eq!(code(&refused), "refused");
         assert!(d.receipt("m-claude").is_err());
-        let sent = c.call("messages.send", envelope("m-1", &core, &mailbox.endpoint)).await;
+        let forged = envelope("spoof", &mailbox.endpoint, &mailbox.endpoint);
+        assert_eq!(code(&c.call("messages.send", forged).await), "identity_mismatch");
+        assert!(d.receipt("spoof").is_err());
+        let mut message = envelope("m-1", &core, &mailbox.endpoint);
+        let sent = c.call("messages.send", message.clone()).await;
         assert_eq!(sent["result"]["status"], "queued");
         c.event("receipt", |p| p["messageId"] == "m-1" && p["status"] == "queued").await;
+        assert_eq!(c.call("messages.send", message.clone()).await["result"], sent["result"]);
+        message["body"] = json!("changed");
+        assert_eq!(code(&c.call("messages.send", message).await), "idempotency_conflict");
         d.inbox("cli:review".into(), 0, false).await.unwrap();
         c.event("receipt", |p| p["messageId"] == "m-1" && p["status"] == "delivered").await;
 

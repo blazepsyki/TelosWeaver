@@ -95,7 +95,8 @@ impl Client {
 }
 
 struct Api {
-    _dir: support::TempDir,
+    dir: support::TempDir,
+    api: Arc<Phase1Api>,
     fake: Arc<Fake>,
     core: Arc<Phase1Core>,
     server: ApiServer,
@@ -146,12 +147,13 @@ async fn api(name: &str) -> Api {
     let mut config = ApiServerConfig::new(project);
     config.state_base = Some(dir.root.join("api-state"));
     config.runtime_base = Some(dir.root.join("runtime"));
-    let server = ApiServer::start(config, api).await.unwrap();
+    let server = ApiServer::start(config, api.clone()).await.unwrap();
     let mcp = core.task_mcp.as_ref().unwrap();
     mcp.set_endpoint(server.endpoint(), PHASE1_API_PROTOCOL_VERSION);
     let token = std::fs::read_to_string(server.token_path()).unwrap();
     Api {
-        _dir: dir,
+        dir,
+        api,
         fake,
         core,
         server,
@@ -249,7 +251,7 @@ async fn connection_scopes_separate_clients_from_task_credentials() {
     );
 
     let run_id = start(&a.core, answer_task("w1", "wait")).await;
-    let credentials = a._dir.root.join("state").join("task-mcp");
+    let credentials = a.dir.root.join("state").join("task-mcp");
     let credential = read_credential(&credentials, &run_id);
     assert_eq!(credential.run_id, run_id);
     assert_eq!(credential.protocol_version, "1.0");
@@ -398,7 +400,7 @@ async fn connection_scopes_separate_clients_from_task_credentials() {
 async fn stdio_bridge_lists_tools_and_relays_calls() {
     let a = api("api-stdio").await;
     let run_id = start(&a.core, answer_task("w1", "wait")).await;
-    let credential = read_credential(&a._dir.root.join("state").join("task-mcp"), &run_id);
+    let credential = read_credential(&a.dir.root.join("state").join("task-mcp"), &run_id);
     let requests = [
         json!({"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {"protocolVersion": "2025-06-18", "capabilities": {}, "clientInfo": {"name": "t", "version": "0"}}}),
         json!({"jsonrpc": "2.0", "method": "notifications/initialized"}),
@@ -615,4 +617,134 @@ async fn plans_are_idempotent_and_journal_streams_from_the_cursor() {
         )
         .await;
     assert!(cancelled["result"]["requestId"].is_string(), "{cancelled}");
+}
+
+/// RN이 없거나 아직 연결되지 않았을 때 (§12.3, COMM-08, SAFE-12): `rn.status`는 사용 불가와 이유를, `rn.send`는
+/// `unavailable`을 돌려주고 Core의 다른 기능은 그대로입니다.
+#[tokio::test(flavor = "multi_thread")]
+async fn rn_methods_report_unavailable_without_a_connected_rn() {
+    let a = api("rn-none").await;
+    let mut client = Client::connect(a.server.endpoint()).await;
+    client.hello(&a.token).await;
+    let status = client.call("rn.status", json!({})).await;
+    assert_eq!(status["result"]["available"], false, "{status}");
+    assert!(
+        status["result"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("not configured")
+    );
+    let endpoint =
+        json!({"hostId": HOST, "provider": "cli", "nativeSessionId": "review", "fingerprint": "x"});
+    let send = json!({"idempotencyKey": "k1", "endpoint": endpoint, "text": "hi", "ttlSecs": 60});
+    let sent = client.call("rn.send", send.clone()).await;
+    assert_eq!(sent["error"]["code"], "unavailable", "{sent}");
+
+    // 연결하지 못한 RN도 Health에 `rn` 구성 요소로 나타납니다.
+    let runtime: Arc<dyn telos_adapters::runtime::ProcessRuntime> =
+        Arc::new(telos_adapters::runtime::NativeRuntime);
+    a.api
+        .attach_rn(telos_core::integration::RnService::not_configured(runtime));
+    let health = client.call("core.health", json!({})).await;
+    let rn = health["result"]["components"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"] == "rn")
+        .cloned()
+        .expect("rn component");
+    assert_eq!(rn["status"], "degraded", "{rn}");
+    assert_eq!(
+        client.call("rn.send", send).await["error"]["code"],
+        "unavailable"
+    );
+    a.server.shutdown().await.unwrap();
+}
+
+/// 실제 `telos-rn`으로 `rn.status`·`rn.send` (§12.1·§12.2, RN-02·03, COMM-01·03·07, SAFE-11·14).
+/// 실행: `TELOS_RN_EXECUTABLE=<rn-fork/target/debug/telos-rn(.exe)> cargo test -p telos-core --test phase1_api rn_send -- --ignored`
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "runs the real telos-rn (TELOS_RN_EXECUTABLE)"]
+async fn rn_send_through_the_api_reaches_a_cli_mailbox_once() {
+    let exe = std::path::PathBuf::from(
+        std::env::var_os("TELOS_RN_EXECUTABLE").expect("TELOS_RN_EXECUTABLE is required"),
+    );
+    assert!(exe.is_absolute() && exe.is_file(), "{}", exe.display());
+    let a = api("rn-send").await;
+    let home = a.dir.root.join("rn");
+    let runtime: Arc<dyn telos_adapters::runtime::ProcessRuntime> =
+        Arc::new(telos_adapters::runtime::NativeRuntime);
+    let rn = telos_core::integration::RnService::start(
+        telos_core::integration::RnLaunch {
+            executable: exe.clone(),
+            home: home.clone(),
+            host_id: HOST.into(),
+            codex_bin: None,
+        },
+        runtime,
+    )
+    .await;
+    a.api.attach_rn(rn.clone());
+    let mut client = Client::connect(a.server.endpoint()).await;
+    client.hello(&a.token).await;
+    let status = client.call("rn.status", json!({})).await;
+    assert_eq!(status["result"]["available"], true, "{status}");
+
+    let listen = || {
+        let out = std::process::Command::new(&exe)
+            .args(["listen", "--as", "review", "--wait", "0"])
+            .env("TELOS_RN_HOME", &home)
+            .env("TELOS_RN_HOST_ID", HOST)
+            .output()
+            .unwrap();
+        assert!(out.status.success(), "{out:?}");
+        String::from_utf8_lossy(&out.stdout).into_owned()
+    };
+    listen();
+    let found = rn
+        .client()
+        .unwrap()
+        .discover(&telos_schema::rn::SessionQuery {
+            provider: Some("cli".into()),
+            host_id: None,
+            workspace: None,
+        })
+        .await
+        .unwrap();
+    let mailbox = found
+        .into_iter()
+        .find(|s| s.endpoint.native_session_id == "review")
+        .expect("the review mailbox");
+    let endpoint = serde_json::to_value(&mailbox.endpoint).unwrap();
+    let send = json!({"idempotencyKey": "send-1", "endpoint": endpoint, "text": "controlled-body", "ttlSecs": 60});
+    let first = client.call("rn.send", send.clone()).await;
+    let message_id = first["result"]["message"]["messageId"].clone();
+    assert!(message_id.is_string(), "{first}");
+    // 같은 키·같은 내용은 같은 메시지이고 한 번만 전달됩니다.
+    let again = client.call("rn.send", send.clone()).await;
+    assert_eq!(
+        again["result"]["message"]["messageId"], message_id,
+        "{again}"
+    );
+    assert_eq!(listen().matches("controlled-body").count(), 1);
+    let after = client.call("rn.send", send.clone()).await;
+    assert_eq!(after["result"]["receipt"]["status"], "delivered", "{after}");
+    // 같은 키에 다른 내용은 충돌, 다른 Host 대상은 거부입니다.
+    let mut changed = send.clone();
+    changed["text"] = json!("other");
+    assert_eq!(
+        client.call("rn.send", changed).await["error"]["code"],
+        "conflict"
+    );
+    let mut foreign = send.clone();
+    foreign["idempotencyKey"] = json!("send-2");
+    foreign["endpoint"]["hostId"] = json!("other-host");
+    assert_eq!(
+        client.call("rn.send", foreign).await["error"]["code"],
+        "forbidden"
+    );
+    rn.shutdown().await;
+    let down = client.call("rn.status", json!({})).await;
+    assert_eq!(down["result"]["available"], false, "{down}");
+    a.server.shutdown().await.unwrap();
 }

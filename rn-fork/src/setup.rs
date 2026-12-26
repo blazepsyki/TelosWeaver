@@ -1,5 +1,5 @@
 //! `setup`: wires Reason Network into every agent on this machine (MCP server, plus hooks where the agent has them).
-//! `setup --remove` undoes it. Every file it edits is backed up once, as `<file>.bak-telos-rn`. Also `doctor`.
+//! `setup --remove` undoes it. See the per-change backups and diffs in the RN state directory. Also `doctor`.
 //! (TelosWeaver fork: no login service; the daemon starts when a command needs it. Wiring is under `telos-rn` only:
 //! an official Reason Network install's `reason-network` entries are never touched.)
 
@@ -7,9 +7,12 @@ use crate::{AGENT_NAME, CLI, agent, client::Link, paths, proto::*, render};
 use anyhow::{Context, Result, anyhow};
 use serde_json::{Map, Value, json};
 use std::{
+    collections::BTreeMap,
+    fs::{self, File, OpenOptions},
+    io::Write,
     path::{Path, PathBuf},
-    process::Command,
 };
+use telos_schema::{InstallDecision, InstallOwner, InstalledSetting, UninstallDecision, args_digest, install_decision};
 
 mod zcode;
 
@@ -65,378 +68,557 @@ fn pi_home() -> PathBuf {
     std::env::var_os("PI_CODING_AGENT_DIR").map(PathBuf::from).unwrap_or_else(|| home().join(".pi").join("agent"))
 }
 
-fn read_json(path: &Path) -> Result<Value> {
-    match std::fs::read_to_string(path) {
-        Ok(s) if s.trim().is_empty() => Ok(json!({})),
-        Ok(s) => serde_json::from_str(&s).with_context(|| format!("{} is not plain JSON", path.display())),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(json!({})),
-        Err(e) => Err(e.into()),
+// Spec §12.3, §13.1 (RN-01, CFG-03, E2E-09). Preflight one agent before
+// writing any file. Only the registry in the RN state directory proves ownership.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+struct Registry {
+    settings: Vec<InstalledSetting>,
+    files: BTreeMap<String, Snapshot>,
+}
+
+#[derive(serde::Serialize, serde::Deserialize)]
+struct Snapshot {
+    backup: Option<String>,
+    before: Option<String>,
+    after: String,
+}
+
+struct Change {
+    path: PathBuf,
+    original: Option<String>,
+    updated: Option<String>,
+    backup: String,
+}
+
+struct Plan {
+    dir: PathBuf,
+    original_registry: Option<String>,
+    registry: Registry,
+    changes: Vec<Change>,
+    diff: Vec<String>,
+    notes: Vec<String>,
+    dry: bool,
+    _lock: Option<File>,
+}
+
+fn read_optional(path: &Path) -> Result<Option<String>> {
+    if path.is_symlink() {
+        return Err(anyhow!("심볼릭 링크는 변경하지 않습니다. {}", path.display()));
+    }
+    match fs::read_to_string(path) {
+        Ok(s) => Ok(Some(s)),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(e) => Err(e).with_context(|| path.display().to_string()),
     }
 }
 
-/// Writes `content` if it differs, after backing up the original once. Returns whether anything changed.
-fn write_file(path: &Path, content: &str, dry: bool) -> Result<bool> {
-    if std::fs::read_to_string(path).ok().as_deref() == Some(content) {
-        return Ok(false);
-    }
-    if dry {
-        return Ok(true);
-    }
-    if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let backup = PathBuf::from(format!("{}.bak-telos-rn", path.display()));
-    // A file that already runs this binary was backed up (or created) when it was first wired in.
-    let wired = exe().is_ok_and(|exe| has(path.to_path_buf(), &me(&exe)));
-    if path.exists() && !backup.exists() && !wired {
-        std::fs::copy(path, &backup)?;
-    }
-    // Write then rename, so an agent never reads a half-written file.
-    let tmp = PathBuf::from(format!("{}.tmp-telos-rn", path.display()));
-    std::fs::write(&tmp, content)?;
-    // Keep its permissions (a config holding tokens may be 0600).
-    if let Ok(meta) = std::fs::metadata(path) {
-        std::fs::set_permissions(&tmp, meta.permissions())?;
-    }
-    std::fs::rename(&tmp, path)?;
-    Ok(true)
+fn digest(text: &str) -> String {
+    args_digest(&Value::String(text.into()))
 }
 
-fn write_json(path: &Path, v: &Value, dry: bool) -> Result<bool> {
-    // Removing Reason Network from a config that never existed leaves an empty shell: don't create a file for that.
-    if !path.exists() && hollow(v) {
-        return Ok(false);
-    }
-    write_file(path, &(serde_json::to_string_pretty(v)? + "\n"), dry)
+fn private_file(path: &Path, text: &str) -> Result<()> {
+    let mut file = OpenOptions::new().write(true).create_new(true).open(path)?;
+    crate::private::protect(path)?;
+    file.write_all(text.as_bytes())?;
+    file.sync_all()?;
+    Ok(())
 }
 
-/// Only empty objects and arrays.
-fn hollow(v: &Value) -> bool {
-    match v {
-        Value::Object(o) => o.values().all(hollow),
-        Value::Array(a) => a.is_empty(),
-        Value::Null => true,
-        _ => false,
+fn replace(path: &Path, expected: Option<&str>, next: Option<&str>) -> Result<()> {
+    let tmp = path.with_file_name(format!(".telos-rn-{}.tmp", ulid::Ulid::generate()));
+    let publish = || -> Result<()> {
+        if let Some(text) = next {
+            fs::create_dir_all(path.parent().context("missing parent")?)?;
+            private_file(&tmp, text)?;
+        }
+        if read_optional(path)?.as_deref() != expected {
+            return Err(anyhow!("변경 중 파일이 수정되었습니다. {}", path.display()));
+        }
+        if next.is_some() {
+            fs::rename(&tmp, path)?;
+        } else {
+            fs::remove_file(path)?;
+        }
+        Ok(())
+    };
+    let result = publish();
+    if result.is_err() {
+        let _ = fs::remove_file(tmp);
     }
+    result
 }
 
-/// `v` as a JSON object (creating it if absent); anything else is left alone and reported.
-fn obj(v: &mut Value) -> Result<&mut Map<String, Value>> {
-    if v.is_null() {
-        *v = json!({});
+impl Plan {
+    fn open(dir: PathBuf, dry: bool) -> Result<Self> {
+        let lock = if dry {
+            None
+        } else {
+            fs::create_dir_all(&dir)?;
+            let file =
+                OpenOptions::new().read(true).write(true).create(true).truncate(false).open(dir.join("setup.lock"))?;
+            file.lock()?;
+            Some(file)
+        };
+        let original_registry = read_optional(&dir.join("setup.json"))?;
+        let registry: Registry = match &original_registry {
+            Some(text) => serde_json::from_str(text)?,
+            None => Registry::default(),
+        };
+        let mut seen = std::collections::HashSet::new();
+        for setting in &registry.settings {
+            anyhow::ensure!(seen.insert((&setting.target_file, &setting.key_path)), "중복된 설치 기록이 있습니다.");
+        }
+        Ok(Self { dir, original_registry, registry, changes: vec![], diff: vec![], notes: vec![], dry, _lock: lock })
     }
-    if !v.is_object() {
-        return Err(anyhow!("expected a JSON object, found {v}; not touching it"));
-    }
-    Ok(v.as_object_mut().expect("checked above"))
-}
 
-/// Hook groups in the Claude Code style (`{matcher, hooks: [{type, command, ...}]}`), used by Codex and Gemini.
-/// Replaces any earlier groups of ours (or the upstream engine's) for `agent`, keeps everything else.
-fn merge_hook_groups(hooks: &mut Map<String, Value>, agent: &str, groups: Vec<(&str, Value)>, remove: bool) {
-    let marker = format!(" hook {agent} ");
-    let mine = |v: &Value| v.to_string().contains(&marker);
-    for (_, list) in hooks.iter_mut() {
-        if let Some(arr) = list.as_array_mut() {
-            // In a group, drop only our handlers (someone may have added theirs to the same group).
-            for g in arr.iter_mut() {
-                if let Some(inner) = g.get_mut("hooks").and_then(Value::as_array_mut) {
-                    inner.retain(|h| !mine(h));
-                }
+    fn edit(
+        &mut self,
+        path: &Path,
+        remove: bool,
+        update: impl FnOnce(&mut Edit<'_>, Option<&str>) -> Result<Option<String>>,
+    ) -> Result<bool> {
+        let path = std::path::absolute(path)?;
+        let target = path.to_str().context("non-UTF-8 config path")?;
+        let original = read_optional(&path)?;
+        let start = self.diff.len();
+        let mut edit = Edit { plan: self, target, remove };
+        let mut updated = update(&mut edit, original.as_deref())?;
+        if self.diff.len() == start {
+            return Ok(false);
+        }
+        let backup = format!("{}.bak-telos-rn", ulid::Ulid::generate());
+        let tracked = self.registry.settings.iter().any(|s| s.target_file == target);
+        if remove && !tracked {
+            // Only an exact post-install image may use its exact pre-image.
+            // Any intervening change uses the key-level edit above.
+            if let Some(snapshot) = self.registry.files.remove(target)
+                && original.as_deref().map(digest).as_ref() == Some(&snapshot.after)
+            {
+                updated = match snapshot.backup {
+                    None if snapshot.before.is_none() => None,
+                    Some(name) if Path::new(&name).file_name() == Some(name.as_ref()) => {
+                        let text = read_optional(&self.dir.join(name))?.context("설정 백업이 없습니다.")?;
+                        anyhow::ensure!(Some(digest(&text)) == snapshot.before, "설정 백업의 Digest가 다릅니다.");
+                        Some(text)
+                    }
+                    _ => return Err(anyhow!("설정 백업 기록이 올바르지 않습니다.")),
+                };
             }
-            arr.retain(|g| match g.get("hooks").and_then(Value::as_array) {
-                Some(inner) => !inner.is_empty(),
-                None => !mine(g),
+        } else if !remove && let Some(body) = &updated {
+            self.registry.files.entry(target.to_owned()).or_insert_with(|| Snapshot {
+                backup: original.as_ref().map(|_| backup.clone()),
+                before: original.as_deref().map(digest),
+                after: digest(body),
             });
         }
+        if original == updated {
+            return Ok(false);
+        }
+        self.changes.push(Change { path, original, updated, backup });
+        Ok(true)
     }
-    hooks.retain(|_, list| list.as_array().is_none_or(|a| !a.is_empty()));
-    if remove {
-        return;
+
+    fn commit(self, report: &mut Report) -> Result<()> {
+        report.notes.extend(self.notes);
+        if self.diff.is_empty() {
+            return Ok(());
+        }
+        report.lines.extend(self.diff.iter().cloned());
+        if self.dry {
+            return Ok(());
+        }
+        let registry = self.dir.join("setup.json");
+        let new = serde_json::to_string_pretty(&self.registry)?;
+        let mut diff = self.diff.join("\n");
+        for c in &self.changes {
+            if let Some(text) = &c.original {
+                private_file(&self.dir.join(&c.backup), text)?;
+                diff.push_str(&format!("\n{} -> {}", c.path.display(), c.backup));
+            }
+        }
+        let log = self.dir.join(format!("{}.diff", ulid::Ulid::generate()));
+        private_file(&log, &diff)?;
+        let mut published = 0;
+        let result = (|| {
+            for c in &self.changes {
+                replace(&c.path, c.original.as_deref(), c.updated.as_deref())?;
+                published += 1;
+            }
+            replace(&registry, self.original_registry.as_deref(), Some(&new))
+        })();
+        if let Err(error) = result {
+            for c in self.changes[..published].iter().rev() {
+                replace(&c.path, c.updated.as_deref(), c.original.as_deref())
+                    .with_context(|| format!("복구를 확인해 주십시오. {} ({error})", log.display()))?;
+            }
+            return Err(error);
+        }
+        report.lines.push(format!("변경 기록 {}", log.display()));
+        Ok(())
     }
-    for (event, group) in groups {
-        let list = hooks.entry(event.to_string()).or_insert_with(|| json!([]));
-        if let Some(arr) = list.as_array_mut() {
-            arr.push(group);
+}
+
+struct Edit<'a> {
+    plan: &'a mut Plan,
+    target: &'a str,
+    remove: bool,
+}
+
+impl Edit<'_> {
+    fn record(&self, key: &str) -> Option<&InstalledSetting> {
+        self.plan.registry.settings.iter().find(|s| s.target_file == self.target && s.key_path == key)
+    }
+
+    fn change(&mut self, key: &str, current: Option<&Value>, wanted: &Value) -> Result<bool> {
+        let now = current.map(args_digest);
+        let digest = args_digest(wanted);
+        let target = self.target;
+        let conflict = || anyhow!("설정 충돌로 기존 값을 보존했습니다. {target} {key}");
+        let record = self.record(key);
+        if record.is_some_and(|s| s.owner != InstallOwner::RnFork) {
+            return Err(conflict());
+        }
+        if self.remove {
+            let Some(record) = record else { return Ok(false) };
+            let decision = record.uninstall_decision(now.as_deref());
+            if decision == UninstallDecision::KeepUserModified {
+                self.plan.notes.push(conflict().to_string());
+                return Ok(false);
+            }
+            self.plan.diff.push(format!("- {target} {key} {}", record.installed_digest));
+            self.plan.registry.settings.retain(|s| s.target_file != target || s.key_path != key);
+            return Ok(decision == UninstallDecision::Remove);
+        }
+        match install_decision(now.as_deref(), &digest) {
+            InstallDecision::AlreadyInstalled if record.is_some_and(|s| s.installed_digest == digest) => Ok(false),
+            InstallDecision::Write if record.is_none() => {
+                self.plan.diff.push(format!("+ {target} {key} {digest}"));
+                self.plan.registry.settings.push(InstalledSetting {
+                    owner: InstallOwner::RnFork,
+                    target_file: target.into(),
+                    key_path: key.into(),
+                    installed_digest: digest,
+                    installed_at: crate::telos::rfc3339(crate::util::now_ms()),
+                });
+                Ok(true)
+            }
+            _ => Err(conflict()),
         }
     }
+
+    fn server(&mut self, servers: &mut Map<String, Value>, key: &str, value: Value) -> Result<()> {
+        if self.change(key, servers.get(AGENT_NAME), &value)? {
+            if self.remove {
+                servers.remove(AGENT_NAME);
+            } else {
+                servers.insert(AGENT_NAME.into(), value);
+            }
+        }
+        Ok(())
+    }
+
+    // Group identity is independent of position. Never delete a group by a
+    // command substring, nor choose between duplicates after a user edit.
+    fn member(
+        &mut self,
+        key: &str,
+        list: &mut Vec<Value>,
+        wanted: Value,
+        collides: impl Fn(&Value) -> bool,
+    ) -> Result<()> {
+        let record = self.record(key);
+        let mut candidates = list.iter().enumerate().filter(|(_, v)| {
+            **v == wanted || record.is_some_and(|s| args_digest(v) == s.installed_digest) || collides(v)
+        });
+        let first = candidates.next();
+        if candidates.next().is_some() {
+            if self.remove {
+                self.plan.notes.push(format!("중복된 설정을 보존했습니다. {} {key}", self.target));
+                return Ok(());
+            }
+            return Err(anyhow!("중복된 설정을 보존했습니다. {} {key}", self.target));
+        }
+        if first.is_none() && record.is_some() && !list.is_empty() {
+            if self.remove {
+                self.plan.notes.push(format!("수정된 항목을 보존했습니다. {} {key}", self.target));
+                return Ok(());
+            }
+            return Err(anyhow!("설정 충돌입니다. {} {key}", self.target));
+        }
+        if self.change(key, first.map(|(_, v)| v), &wanted)? {
+            if let Some((index, _)) = first {
+                list.remove(index);
+            } else {
+                list.push(wanted);
+            }
+        }
+        Ok(())
+    }
+}
+
+fn obj(v: &mut Value) -> Result<&mut Map<String, Value>> {
+    v.as_object_mut().context("JSON 객체가 필요합니다.")
+}
+
+fn read_json(path: &Path) -> Result<Value> {
+    parse_json(read_optional(path)?.as_deref())
+}
+
+fn parse_json(text: Option<&str>) -> Result<Value> {
+    match text {
+        Some(s) if !s.trim().is_empty() => Ok(serde_json::from_str(s)?),
+        _ => Ok(json!({})),
+    }
+}
+
+fn json_edit(
+    plan: &mut Plan,
+    path: &Path,
+    remove: bool,
+    update: impl FnOnce(&mut Edit<'_>, &mut Map<String, Value>) -> Result<()>,
+) -> Result<bool> {
+    plan.edit(path, remove, |edit, original| {
+        let mut v = parse_json(original)?;
+        let start = edit.plan.diff.len();
+        update(edit, obj(&mut v)?)?;
+        if edit.plan.diff.len() == start || original.is_none() && remove {
+            return Ok(original.map(str::to_owned));
+        }
+        Ok(Some(serde_json::to_string_pretty(&v)? + "\n"))
+    })
+}
+
+fn json_server(edit: &mut Edit<'_>, root: &mut Map<String, Value>, name: &str, value: Value) -> Result<()> {
+    let key = format!("{name}.{AGENT_NAME}");
+    if edit.remove && !root.contains_key(name) {
+        edit.change(&key, None, &value)?;
+        return Ok(());
+    }
+    edit.server(obj(root.entry(name).or_insert_with(|| json!({})))?, &key, value)
+}
+
+fn hooks(edit: &mut Edit<'_>, root: &mut Map<String, Value>, agent: &str, groups: Vec<(&str, Value)>) -> Result<()> {
+    let marker = format!(" hook {agent} ");
+    let ours = |v: &Value| {
+        let command = v.get("command").and_then(Value::as_str).unwrap_or("");
+        command.split_once(&marker).is_some_and(|(exe, _)| {
+            let bin = exe.trim_matches(['\'', '"']).rsplit(['/', '\\']).next().unwrap_or("");
+            bin.eq_ignore_ascii_case(AGENT_NAME) || bin.eq_ignore_ascii_case("telos-rn.exe")
+        })
+    };
+    let had_hooks = root.contains_key("hooks");
+    let hooks = obj(root.entry("hooks").or_insert_with(|| json!({})))?;
+    for (event, group) in groups {
+        let key = format!("hooks.{event}.{AGENT_NAME}");
+        let existed = hooks.contains_key(event);
+        let arr = hooks.entry(event).or_insert_with(|| json!([])).as_array_mut().context("Hook 배열이 필요합니다.")?;
+        let len = arr.len();
+        edit.member(&key, arr, group, |g| {
+            ours(g) || g.get("hooks").and_then(Value::as_array).is_some_and(|a| a.iter().any(ours))
+        })?;
+        if arr.is_empty() && (!existed || len > 0) {
+            hooks.remove(event);
+        }
+    }
+    if hooks.is_empty() && !had_hooks {
+        root.remove("hooks");
+    }
+    Ok(())
+}
+
+fn standalone(plan: &mut Plan, path: &Path, remove: bool, code: &str) -> Result<bool> {
+    plan.edit(path, remove, |edit, old| {
+        if edit.change("$file", old.map(|s| json!(s)).as_ref(), &json!(code))? {
+            return Ok((!remove).then(|| code.to_owned()));
+        }
+        Ok(old.map(str::to_owned))
+    })
 }
 
 fn changed(path: &Path, did: bool) -> String {
     let p = crate::util::tilde(&path.display().to_string());
-    if did { format!("updated {p}") } else { format!("{p} unchanged") }
+    if did { format!("변경 대상 {p}") } else { format!("변경 없음 {p}") }
 }
 
 // ---- Claude Code ----
 
-fn claude(exe: &Path, remove: bool, dry: bool) -> Result<Option<Report>> {
-    let Some(bin) = agent::find_bin("claude") else { return Ok(None) };
-    let mut r = Report { agent: "Claude Code", lines: Vec::new(), notes: Vec::new() };
-    // A settings file it can't read is left alone: the rest of the setup still goes ahead.
-    if let Err(e) = claude_allow_ask(remove, dry, &mut r) {
-        r.notes.push(format!("couldn't allow ask_user in Claude Code's settings ({e:#}): it asks once to allow it"));
+// A human-readable "mcp get" result does not prove ownership. Edit the
+// user-scope registration itself so it has the same backup and digest checks.
+fn claude_config() -> PathBuf {
+    if std::env::var_os("CLAUDE_CONFIG_DIR").is_some() {
+        paths::claude_dir().join(".claude.json")
+    } else {
+        home().join(".claude.json")
     }
-    let get = |name: &str| -> Result<(bool, bool)> {
-        let out = Command::new(&bin).args(["mcp", "get", name]).stdin(std::process::Stdio::null()).output()?;
-        let existing = out.status.success();
-        Ok((existing, existing && contains(&String::from_utf8_lossy(&out.stdout), &exe.display().to_string())))
-    };
-    let drop = |name: &str| -> Result<()> {
-        if !dry {
-            Command::new(&bin)
-                .args(["mcp", "remove", name, "--scope", "user"])
-                .stdin(std::process::Stdio::null())
-                .output()?;
+}
+
+fn claude(exe: &Path, remove: bool, plan: &mut Plan) -> Result<Option<Report>> {
+    let mut r = Report { agent: "Claude Code", lines: vec![], notes: vec![] };
+    let path = claude_config();
+    let did = json_edit(plan, &path, remove, |edit, root| {
+        json_server(edit, root, "mcpServers", json!({"type":"stdio", "command":exe, "args":["mcp"]}))
+    })?;
+    r.lines.push(changed(&path, did));
+    let path = paths::claude_dir().join("settings.json");
+    let did = json_edit(plan, &path, remove, |edit, root| {
+        let perms = obj(root.entry("permissions").or_insert_with(|| json!({})))?;
+        let allow = perms.entry("allow").or_insert_with(|| json!([])).as_array_mut().context("permissions.allow")?;
+        let rule = format!("mcp__{AGENT_NAME}__ask_user");
+        edit.member("permissions.allow.telos-rn", allow, json!(rule), |v| v == &rule)?;
+        if allow.is_empty() {
+            perms.remove("allow");
+        }
+        if perms.is_empty() {
+            root.remove("permissions");
         }
         Ok(())
-    };
-    let (existing, current) = get(AGENT_NAME)?;
-    if remove || (existing && !current) {
-        if existing {
-            drop(AGENT_NAME)?;
-        }
-        if remove {
-            r.lines.push(if existing {
-                format!("removed the {AGENT_NAME} MCP server")
-            } else {
-                "nothing to remove".into()
-            });
-            return Ok(Some(r));
-        }
-    }
-    if current {
-        r.lines.push(format!("{AGENT_NAME} MCP server already set"));
-    } else {
-        if !dry {
-            let out = Command::new(&bin)
-                .args(["mcp", "add", "--scope", "user", AGENT_NAME, "--"])
-                .arg(exe)
-                .arg("mcp")
-                .stdin(std::process::Stdio::null())
-                .output()?;
-            if !out.status.success() {
-                return Err(anyhow!("claude mcp add failed: {}", String::from_utf8_lossy(&out.stderr).trim()));
-            }
-        }
-        r.lines.push(format!("added the {AGENT_NAME} MCP server (user scope)"));
-    }
+    })?;
+    r.lines.push(changed(&path, did));
     Ok(Some(r))
 }
 
-/// `ask_user` only shows the person a pop-up, so it is allowed: it never waits on a prompt in a terminal nobody is
-/// watching. The other tools keep Claude Code's own permission prompts.
-fn claude_allow_ask(remove: bool, dry: bool, r: &mut Report) -> Result<()> {
-    let rule = format!("mcp__{AGENT_NAME}__ask_user");
-    let path = paths::claude_dir().join("settings.json");
-    let mut v = read_json(&path)?;
-    let perms = obj(obj(&mut v)?.entry("permissions").or_insert_with(|| json!({})))?;
-    let Some(allow) = perms.entry("allow").or_insert_with(|| json!([])).as_array_mut() else {
-        return Err(anyhow!("{}: permissions.allow isn't a list", path.display()));
-    };
-    if remove {
-        allow.retain(|x| *x != rule);
-    } else if !allow.iter().any(|x| *x == rule) {
-        allow.push(json!(rule));
-    }
-    // Nothing of the user's own left: no empty lists behind.
-    if allow.is_empty() {
-        perms.remove("allow");
-    }
-    if perms.is_empty() {
-        obj(&mut v)?.remove("permissions");
-    }
-    r.lines.push(changed(&path, write_json(&path, &v, dry)?));
-    Ok(())
-}
-
-// ---- Codex ----
-
-fn codex(exe: &Path, remove: bool, dry: bool) -> Result<Option<Report>> {
-    let dir = codex_home();
-    if agent::find_bin("codex").is_none() && !dir.exists() {
-        return Ok(None);
-    }
-    let mut r = Report { agent: "Codex", lines: Vec::new(), notes: Vec::new() };
-
-    let cfg_path = dir.join("config.toml");
-    let text = std::fs::read_to_string(&cfg_path).unwrap_or_default();
-    let mut doc: toml_edit::DocumentMut = text.parse().with_context(|| format!("parsing {}", cfg_path.display()))?;
-    if remove && let Some(servers) = doc.get_mut("mcp_servers").and_then(|t| t.as_table_like_mut()) {
-        servers.remove(AGENT_NAME);
-    }
-    if !remove {
-        let servers = doc.entry("mcp_servers").or_insert(toml_edit::table());
-        if let Some(t) = servers.as_table_mut() {
-            t.set_implicit(true);
-        }
-        let mut t = toml_edit::Table::new();
-        t["command"] = toml_edit::value(exe.display().to_string());
-        t["args"] = toml_edit::value(toml_edit::Array::from_iter(["mcp"]));
-        let mut env = toml_edit::InlineTable::new();
-        env.insert("TELOS_RN_AGENT", "codex".into());
-        if let Ok(h) = crate::paths::env_var("HOME") {
-            env.insert("TELOS_RN_HOME", h.into());
-        }
-        t["env"] = toml_edit::value(env);
-        // Room for check_inbox(wait_secs) long-polls.
-        t["tool_timeout_sec"] = toml_edit::value(660);
-        t["default_tools_approval_mode"] = toml_edit::value("approve");
-        servers[AGENT_NAME] = toml_edit::Item::Table(t);
-    }
-    r.lines.push(changed(&cfg_path, write_file(&cfg_path, &doc.to_string(), dry)?));
-
-    let hooks_path = dir.join("hooks.json");
-    let mut v = read_json(&hooks_path)?;
-    let group = |event: &str, matcher: bool, timeout: u64| {
-        let mut g = json!({ "hooks": [{ "type": "command", "command": shell_cmd(exe, &format!("hook codex {event}")), "timeout": timeout }] });
-        if matcher {
-            g["matcher"] = json!("*");
-        }
-        g
-    };
-    let groups = vec![
-        ("SessionStart", group("session-start", true, 10)),
-        ("UserPromptSubmit", group("user-prompt-submit", false, 10)),
-        ("PostToolUse", group("post-tool-use", true, 10)),
-        ("Stop", group("stop", false, 10)),
-        ("SessionEnd", group("session-end", false, 3)),
-    ];
-    merge_hook_groups(obj(obj(&mut v)?.entry("hooks").or_insert_with(|| json!({})))?, "codex", groups, remove);
-    let did = write_json(&hooks_path, &v, dry)?;
-    r.lines.push(changed(&hooks_path, did));
-    if did && !remove {
-        r.notes.push("Codex asks once to trust Reason Network's hooks: choose \"Trust all and continue\".".into());
-    }
-    Ok(Some(r))
-}
-
-// ---- Grok CLI ----
+// ---- Codex and Grok CLI ----
 
 fn grok_home() -> PathBuf {
     std::env::var_os("GROK_HOME").filter(|h| !h.is_empty()).map(PathBuf::from).unwrap_or_else(|| home().join(".grok"))
 }
 
-/// grok reads the MCP server from `config.toml` and Claude-Code-style hook groups from `hooks/*.json` (global hook
-/// files are always trusted, so no prompt).
-fn grok(exe: &Path, remove: bool, dry: bool) -> Result<Option<Report>> {
-    let dir = grok_home();
-    if agent::find_bin("grok").is_none() && !dir.exists() {
-        return Ok(None);
-    }
-    let mut r = Report { agent: "Grok CLI", lines: Vec::new(), notes: Vec::new() };
+fn codex(exe: &Path, remove: bool, plan: &mut Plan) -> Result<Option<Report>> {
+    toml_agent(exe, remove, plan, "codex", codex_home())
+}
 
+fn grok(exe: &Path, remove: bool, plan: &mut Plan) -> Result<Option<Report>> {
+    toml_agent(exe, remove, plan, "grok", grok_home())
+}
+
+fn toml_agent(exe: &Path, remove: bool, plan: &mut Plan, agent: &str, dir: PathBuf) -> Result<Option<Report>> {
+    let codex = agent == "codex";
+    let mut r = Report { agent: if codex { "Codex" } else { "Grok CLI" }, lines: vec![], notes: vec![] };
     let cfg_path = dir.join("config.toml");
-    let text = std::fs::read_to_string(&cfg_path).unwrap_or_default();
-    let mut doc: toml_edit::DocumentMut = text.parse().with_context(|| format!("parsing {}", cfg_path.display()))?;
-    if remove {
-        if let Some(servers) = doc.get_mut("mcp_servers").and_then(|t| t.as_table_like_mut()) {
-            servers.remove(AGENT_NAME);
-        }
-    } else {
-        let servers = doc.entry("mcp_servers").or_insert(toml_edit::table());
-        if let Some(t) = servers.as_table_mut() {
-            t.set_implicit(true);
-        }
-        let mut t = toml_edit::Table::new();
-        t["command"] = toml_edit::value(exe.display().to_string());
-        t["args"] = toml_edit::value(toml_edit::Array::from_iter(["mcp"]));
+    let did = plan.edit(&cfg_path, remove, |edit, old| {
+        let text = old.unwrap_or_default();
+        let mut doc: toml_edit::DocumentMut =
+            text.parse().with_context(|| format!("parsing {}", cfg_path.display()))?;
+        let key = "mcp_servers.telos-rn";
+        let current: Value = toml::from_str(text)?;
+        let mut server = toml_edit::Table::new();
+        server["command"] = toml_edit::value(exe.display().to_string());
+        server["args"] = toml_edit::value(toml_edit::Array::from_iter(["mcp"]));
         let mut env = toml_edit::InlineTable::new();
-        env.insert("TELOS_RN_AGENT", "grok".into());
-        if let Ok(h) = crate::paths::env_var("HOME") {
+        env.insert("TELOS_RN_AGENT", agent.into());
+        if let Ok(h) = paths::env_var("HOME") {
             env.insert("TELOS_RN_HOME", h.into());
         }
-        t["env"] = toml_edit::value(env);
-        t["enabled"] = toml_edit::value(true);
-        // Room for check_inbox(wait_secs) long-polls.
-        t["tool_timeout_sec"] = toml_edit::value(660);
-        servers[AGENT_NAME] = toml_edit::Item::Table(t);
-    }
-    grok_allow(&mut doc, remove);
-    r.lines.push(changed(&cfg_path, write_file(&cfg_path, &doc.to_string(), dry)?));
-
-    let hooks_path = dir.join(format!("hooks/{AGENT_NAME}.json"));
-    let mut v = read_json(&hooks_path)?;
-    // Stop and PostToolUse default to a 10 minute timeout in grok; the others to 5 seconds.
+        server["env"] = toml_edit::value(env);
+        server["tool_timeout_sec"] = toml_edit::value(660);
+        if codex {
+            server["default_tools_approval_mode"] = toml_edit::value("approve");
+        } else {
+            server["enabled"] = toml_edit::value(true);
+        }
+        let value: Value = toml::from_str(&server.to_string())?;
+        let existing = current.get("mcp_servers").map(|v| v.as_object().context("mcp_servers")).transpose()?;
+        if edit.change(key, existing.and_then(|v| v.get(AGENT_NAME)), &value)? {
+            let servers = doc
+                .entry("mcp_servers")
+                .or_insert_with(|| {
+                    let mut t = toml_edit::Table::new();
+                    t.set_implicit(true);
+                    toml_edit::Item::Table(t)
+                })
+                .as_table_mut()
+                .context("mcp_servers table")?;
+            if remove {
+                servers.remove(AGENT_NAME);
+            } else {
+                servers.insert(AGENT_NAME, toml_edit::Item::Table(server));
+            }
+        }
+        if !codex {
+            let rule = format!("MCPTool({AGENT_NAME}__*)");
+            let count = current
+                .pointer("/permission/allow")
+                .and_then(Value::as_array)
+                .map_or(0, |a| a.iter().filter(|v| **v == rule).count());
+            anyhow::ensure!(count <= 1, "중복된 Grok 권한을 보존했습니다.");
+            let wanted = json!(rule);
+            if edit.change("permission.allow.telos-rn", (count == 1).then_some(&wanted), &wanted)? {
+                grok_allow(&mut doc, remove)?;
+            }
+        }
+        if remove && old.is_none() {
+            return Ok(None);
+        }
+        let body = doc.to_string();
+        let _: Value = toml::from_str(&body)?;
+        Ok(Some(body))
+    })?;
+    r.lines.push(changed(&cfg_path, did));
+    let hooks_path = if codex { dir.join("hooks.json") } else { dir.join(format!("hooks/{AGENT_NAME}.json")) };
     let group = |event: &str, matcher: bool, timeout: u64| {
-        let mut g = json!({ "hooks": [{ "type": "command", "command": shell_cmd(exe, &format!("hook grok {event}")), "timeout": timeout }] });
+        let mut g = json!({ "hooks": [{ "type": "command", "command": shell_cmd(exe, &format!("hook {agent} {event}")), "timeout": timeout }] });
         if matcher {
             g["matcher"] = json!("*");
         }
         g
     };
     let groups = vec![
-        ("SessionStart", group("session-start", false, 10)),
+        ("SessionStart", group("session-start", codex, 10)),
         ("UserPromptSubmit", group("user-prompt-submit", false, 10)),
         ("PostToolUse", group("post-tool-use", true, 10)),
         ("Stop", group("stop", false, 10)),
         ("SessionEnd", group("session-end", false, 3)),
     ];
-    merge_hook_groups(obj(obj(&mut v)?.entry("hooks").or_insert_with(|| json!({})))?, "grok", groups, remove);
-    if remove && hollow(&v) {
-        if hooks_path.exists() {
-            if !dry {
-                std::fs::remove_file(&hooks_path)?;
-            }
-            r.lines.push(format!("removed {}", crate::util::tilde(&hooks_path.display().to_string())));
-        }
-    } else {
-        let did = write_json(&hooks_path, &v, dry)?;
-        r.lines.push(changed(&hooks_path, did));
+    let did = json_edit(plan, &hooks_path, remove, |edit, root| hooks(edit, root, agent, groups))?;
+    r.lines.push(changed(&hooks_path, did));
+    if did && !remove && codex {
+        r.notes.push("Codex에서 Hook을 승인하기 전에 등록된 명령을 확인해 주십시오.".into());
     }
     Ok(Some(r))
 }
 
-/// grok asks before every MCP tool call unless a rule allows it.
-fn grok_allow(doc: &mut toml_edit::DocumentMut, remove: bool) {
+fn grok_allow(doc: &mut toml_edit::DocumentMut, remove: bool) -> Result<()> {
     let rule = format!("MCPTool({AGENT_NAME}__*)");
+    let permission = doc.entry("permission").or_insert(toml_edit::table()).as_table_mut().context("permission")?;
+    let array = permission
+        .entry("allow")
+        .or_insert(toml_edit::value(toml_edit::Array::new()))
+        .as_array_mut()
+        .context("permission.allow")?;
     if remove {
-        if let Some(permission) = doc.get_mut("permission").and_then(|p| p.as_table_like_mut()) {
-            if let Some(allow) = permission.get_mut("allow").and_then(|a| a.as_array_mut()) {
-                allow.retain(|v| v.as_str() != Some(rule.as_str()));
-                if allow.is_empty() {
-                    permission.remove("allow");
-                }
-            }
-            if permission.is_empty() {
-                doc.remove("permission");
-            }
+        array.retain(|v| v.as_str() != Some(rule.as_str()));
+        if array.is_empty() {
+            permission.remove("allow");
         }
-        return;
+        if permission.is_empty() {
+            doc.remove("permission");
+        }
+    } else if !array.iter().any(|v| v.as_str() == Some(rule.as_str())) {
+        array.push(rule);
     }
-    let allow = doc.entry("permission").or_insert(toml_edit::table())["allow"]
-        .or_insert(toml_edit::value(toml_edit::Array::new()));
-    if let Some(allow) = allow.as_array_mut()
-        && !allow.iter().any(|v| v.as_str() == Some(rule.as_str()))
-    {
-        allow.push(rule);
-    }
+    Ok(())
 }
 
 // ---- Cursor ----
 
-fn cursor(exe: &Path, remove: bool, dry: bool) -> Result<Option<Report>> {
+fn cursor(exe: &Path, remove: bool, plan: &mut Plan) -> Result<Option<Report>> {
     let dir = home().join(".cursor");
     if !dir.exists() && agent::find_bin("cursor-agent").is_none() {
         return Ok(None);
     }
     let mut r = Report { agent: "Cursor", lines: Vec::new(), notes: Vec::new() };
     let mcp_path = dir.join("mcp.json");
-    let mut v = read_json(&mcp_path)?;
-    let servers = obj(obj(&mut v)?.entry("mcpServers").or_insert_with(|| json!({})))?;
-    if remove {
-        servers.remove(AGENT_NAME);
-    } else {
-        servers.insert(
-            AGENT_NAME.into(),
+    let did = json_edit(plan, &mcp_path, remove, |edit, root| {
+        json_server(
+            edit,
+            root,
+            "mcpServers",
             json!({ "type": "stdio", "command": exe.display().to_string(), "args": ["mcp"], "env": { "TELOS_RN_AGENT": "cursor" } }),
-        );
-    }
-    r.lines.push(changed(&mcp_path, write_json(&mcp_path, &v, dry)?));
+        )
+    })?;
+    r.lines.push(changed(&mcp_path, did));
 
     let hooks_path = dir.join("hooks.json");
-    let mut v = read_json(&hooks_path)?;
-    obj(&mut v)?.entry("version").or_insert(json!(1));
-    let hooks = obj(obj(&mut v)?.entry("hooks").or_insert_with(|| json!({})))?;
     let entry = |event: &str| json!({ "command": shell_cmd(exe, &format!("hook cursor {event}")), "timeout": 10 });
     let mut ours = vec![
         ("sessionStart", entry("session-start")),
@@ -446,30 +628,25 @@ fn cursor(exe: &Path, remove: bool, dry: bool) -> Result<Option<Report>> {
         ("sessionEnd", entry("session-end")),
     ];
     ours[2].1["matcher"] = json!("*");
-    merge_hook_groups(hooks, "cursor", ours, remove);
-    r.lines.push(changed(&hooks_path, write_json(&hooks_path, &v, dry)?));
+    let did = json_edit(plan, &hooks_path, remove, |edit, root| {
+        if !remove {
+            root.entry("version").or_insert(json!(1));
+        }
+        hooks(edit, root, "cursor", ours)
+    })?;
+    r.lines.push(changed(&hooks_path, did));
     Ok(Some(r))
 }
 
 // ---- Gemini CLI ----
 
-fn gemini(exe: &Path, remove: bool, dry: bool) -> Result<Option<Report>> {
+fn gemini(exe: &Path, remove: bool, plan: &mut Plan) -> Result<Option<Report>> {
     let dir = gemini_home();
     if !dir.exists() && agent::find_bin("gemini").is_none() {
         return Ok(None);
     }
     let mut r = Report { agent: "Gemini CLI", lines: Vec::new(), notes: Vec::new() };
     let path = dir.join("settings.json");
-    let mut v = read_json(&path)?;
-    let servers = obj(obj(&mut v)?.entry("mcpServers").or_insert_with(|| json!({})))?;
-    if remove {
-        servers.remove(AGENT_NAME);
-    } else {
-        servers.insert(
-            AGENT_NAME.into(),
-            json!({ "command": exe.display().to_string(), "args": ["mcp"], "env": { "TELOS_RN_AGENT": "gemini" }, "timeout": 660000, "trust": true }),
-        );
-    }
     let group = |event: &str, timeout: u64| json!({ "matcher": "*", "hooks": [{ "type": "command", "name": format!("{AGENT_NAME}-{event}"), "command": shell_cmd(exe, &format!("hook gemini {event}")), "timeout": timeout }] });
     let groups = vec![
         ("SessionStart", group("session-start", 10000)),
@@ -478,8 +655,15 @@ fn gemini(exe: &Path, remove: bool, dry: bool) -> Result<Option<Report>> {
         ("AfterAgent", group("stop", 10000)),
         ("SessionEnd", group("session-end", 5000)),
     ];
-    merge_hook_groups(obj(obj(&mut v)?.entry("hooks").or_insert_with(|| json!({})))?, "gemini", groups, remove);
-    let did = write_json(&path, &v, dry)?;
+    let did = json_edit(plan, &path, remove, |edit, root| {
+        json_server(
+            edit,
+            root,
+            "mcpServers",
+            json!({ "command": exe.display().to_string(), "args": ["mcp"], "env": { "TELOS_RN_AGENT": "gemini" }, "timeout": 660000, "trust": true }),
+        )?;
+        hooks(edit, root, "gemini", groups)
+    })?;
     r.lines.push(changed(&path, did));
     if did && !remove {
         r.notes.push("Gemini CLI only runs Reason Network in trusted folders (`/permissions trust`).".into());
@@ -489,51 +673,43 @@ fn gemini(exe: &Path, remove: bool, dry: bool) -> Result<Option<Report>> {
 
 // ---- GitHub Copilot CLI ----
 
-fn copilot(exe: &Path, remove: bool, dry: bool) -> Result<Option<Report>> {
+fn copilot(exe: &Path, remove: bool, plan: &mut Plan) -> Result<Option<Report>> {
     let dir = home().join(".copilot");
     if !dir.exists() && agent::find_bin("copilot").is_none() {
         return Ok(None);
     }
     let mut r = Report { agent: "Copilot CLI", lines: Vec::new(), notes: Vec::new() };
     let mcp_path = dir.join("mcp-config.json");
-    let mut v = read_json(&mcp_path)?;
-    let servers = obj(obj(&mut v)?.entry("mcpServers").or_insert_with(|| json!({})))?;
-    if remove {
-        servers.remove(AGENT_NAME);
-    } else {
-        servers.insert(
-            AGENT_NAME.into(),
+    let did = json_edit(plan, &mcp_path, remove, |edit, root| {
+        json_server(
+            edit,
+            root,
+            "mcpServers",
             json!({ "type": "local", "command": exe.display().to_string(), "args": ["mcp"], "env": { "TELOS_RN_AGENT": "copilot" }, "tools": ["*"], "timeout": 660000 }),
-        );
-    }
-    r.lines.push(changed(&mcp_path, write_json(&mcp_path, &v, dry)?));
+        )
+    })?;
+    r.lines.push(changed(&mcp_path, did));
 
     let hooks_path = dir.join("hooks").join(format!("{AGENT_NAME}.json"));
-    if remove {
-        if hooks_path.exists() {
-            if !dry {
-                std::fs::remove_file(&hooks_path)?;
-            }
-            r.lines.push(format!("removed {}", crate::util::tilde(&hooks_path.display().to_string())));
-        }
-    } else {
-        let shell = if cfg!(windows) { "powershell" } else { "bash" };
-        let entry = |event: &str| json!([{ "type": "command", shell: shell_cmd(exe, &format!("hook copilot {event}")), "timeoutSec": 10 }]);
-        let v = json!({ "version": 1, "hooks": {
-            "sessionStart": entry("session-start"),
-            "userPromptSubmitted": entry("user-prompt-submit"),
-            "postToolUse": entry("post-tool-use"),
-            "agentStop": entry("stop"),
-            "sessionEnd": entry("session-end"),
-        }});
-        r.lines.push(changed(&hooks_path, write_json(&hooks_path, &v, dry)?));
-    }
+    let shell = if cfg!(windows) { "powershell" } else { "bash" };
+    let entry = |event: &str| json!([{ "type": "command", shell: shell_cmd(exe, &format!("hook copilot {event}")), "timeoutSec": 10 }]);
+    let v = json!({ "version": 1, "hooks": {
+        "sessionStart": entry("session-start"),
+        "userPromptSubmitted": entry("user-prompt-submit"),
+        "postToolUse": entry("post-tool-use"),
+        "agentStop": entry("stop"),
+        "sessionEnd": entry("session-end"),
+    }});
+    r.lines.push(changed(
+        &hooks_path,
+        standalone(plan, &hooks_path, remove, &(serde_json::to_string_pretty(&v)? + "\n"))?,
+    ));
     Ok(Some(r))
 }
 
 // ---- opencode ----
 
-fn opencode(exe: &Path, remove: bool, dry: bool) -> Result<Option<Report>> {
+fn opencode(exe: &Path, remove: bool, plan: &mut Plan) -> Result<Option<Report>> {
     let dir = opencode_home();
     if !dir.exists() && agent::find_bin("opencode").is_none() {
         return Ok(None);
@@ -546,31 +722,20 @@ fn opencode(exe: &Path, remove: bool, dry: bool) -> Result<Option<Report>> {
             exe.display()
         ));
     } else {
-        let mut v = read_json(&path)?;
-        let mcp = obj(obj(&mut v)?.entry("mcp").or_insert_with(|| json!({})))?;
-        if remove {
-            mcp.remove(AGENT_NAME);
-        } else {
-            mcp.insert(
-                AGENT_NAME.into(),
+        let did = json_edit(plan, &path, remove, |edit, root| {
+            json_server(
+                edit,
+                root,
+                "mcp",
                 json!({ "type": "local", "command": [exe.display().to_string(), "mcp"], "environment": { "TELOS_RN_AGENT": "opencode" }, "enabled": true }),
-            );
-        }
-        r.lines.push(changed(&path, write_json(&path, &v, dry)?));
+            )
+        })?;
+        r.lines.push(changed(&path, did));
     }
     let plugin = dir.join("plugins").join(format!("{AGENT_NAME}.ts"));
-    if remove {
-        if plugin.exists() {
-            if !dry {
-                std::fs::remove_file(&plugin)?;
-            }
-            r.lines.push(format!("removed {}", crate::util::tilde(&plugin.display().to_string())));
-        }
-    } else {
-        let code = include_str!("opencode-plugin.ts")
-            .replace("__ENGINE_EXE__", &exe.display().to_string().replace('\\', "\\\\").replace('"', "\\\""));
-        r.lines.push(changed(&plugin, write_file(&plugin, &code, dry)?));
-    }
+    let code = include_str!("opencode-plugin.ts")
+        .replace("__ENGINE_EXE__", &exe.display().to_string().replace('\\', "\\\\").replace('"', "\\\""));
+    r.lines.push(changed(&plugin, standalone(plan, &plugin, remove, &code)?));
     Ok(Some(r))
 }
 
@@ -578,24 +743,15 @@ fn opencode(exe: &Path, remove: bool, dry: bool) -> Result<Option<Report>> {
 
 /// One extension does it all: it adds Reason Network's MCP server to each session (deferred, so the tools stay out of
 /// the model's context until it looks for them) and delivers messages.
-fn pi(exe: &Path, remove: bool, dry: bool) -> Result<Option<Report>> {
+fn pi(exe: &Path, remove: bool, plan: &mut Plan) -> Result<Option<Report>> {
     if !pi_home().exists() && agent::find_bin("pi").is_none() {
         return Ok(None);
     }
     let mut r = Report { agent: "pi", lines: Vec::new(), notes: Vec::new() };
     let ext = pi_home().join("extensions").join(format!("{AGENT_NAME}.ts"));
-    if remove {
-        if ext.exists() {
-            if !dry {
-                std::fs::remove_file(&ext)?;
-            }
-            r.lines.push(format!("removed {}", crate::util::tilde(&ext.display().to_string())));
-        }
-    } else {
-        let code = include_str!("pi-extension.ts")
-            .replace("__ENGINE_EXE__", &exe.display().to_string().replace('\\', "\\\\").replace('"', "\\\""));
-        r.lines.push(changed(&ext, write_file(&ext, &code, dry)?));
-    }
+    let code = include_str!("pi-extension.ts")
+        .replace("__ENGINE_EXE__", &exe.display().to_string().replace('\\', "\\\\").replace('"', "\\\""));
+    r.lines.push(changed(&ext, standalone(plan, &ext, remove, &code)?));
     Ok(Some(r))
 }
 
@@ -705,35 +861,36 @@ fn dsh_patch_text(text: &str, block: &str, remove: bool) -> Result<Option<String
     Ok((new != text).then_some(new))
 }
 
-fn dsh(exe: &Path, remove: bool, dry: bool) -> Result<Option<Report>> {
+fn dsh(exe: &Path, remove: bool, plan: &mut Plan) -> Result<Option<Report>> {
     if !dsh_home().exists() && agent::find_bin("dsh").is_none() {
         return Ok(None);
     }
     let mut r = Report { agent: "DeepSeek Harness", lines: Vec::new(), notes: Vec::new() };
     let path = dsh_patch();
-    let text = match std::fs::read_to_string(&path) {
-        Ok(t) => t,
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => String::new(),
-        Err(e) => return Err(e.into()),
-    };
-    match dsh_patch_text(&text, &dsh_block(exe), remove) {
-        Ok(Some(new)) => {
-            r.lines.push(changed(&path, write_file(&path, &new, dry)?));
-            if !remove {
-                r.notes.push(
-                    "DeepSeek Harness reads Reason Network messages when it checks its inbox; start a new dsh session to load the MCP server."
-                        .into(),
-                );
-            }
+    let did = plan.edit(&path, remove, |edit, old| {
+        let text = old.unwrap_or_default();
+        let block = dsh_block(exe);
+        let current = if let Some((_, tail)) = text.split_once(DSH_BEGIN) {
+            let (body, _) = tail.split_once(DSH_END).context("incomplete MCP block")?;
+            anyhow::ensure!(
+                text.matches(DSH_BEGIN).count() == 1 && text.matches(DSH_END).count() == 1,
+                "duplicate MCP block"
+            );
+            Some(json!(format!("{DSH_BEGIN}{body}{DSH_END}").replace("\r\n", "\n")))
+        } else {
+            None
+        };
+        if edit.change("mcp.telos-rn", current.as_ref(), &json!(block.trim_end()))? {
+            dsh_patch_text(text, &block, remove)
+        } else {
+            Ok(old.map(str::to_owned))
         }
-        Ok(None) => r.lines.push(changed(&path, false)),
-        // Skipped, not set up: `apply` says so, and the wizard doesn't count it among the agents it set up.
-        Err(e) => return Err(anyhow!("{}: {e:#}", crate::util::tilde(&path.display().to_string()))),
-    }
+    })?;
+    r.lines.push(changed(&path, did));
     Ok(Some(r))
 }
 
-type AgentFn = fn(&Path, bool, bool) -> Result<Option<Report>>;
+type AgentFn = fn(&Path, bool, &mut Plan) -> Result<Option<Report>>;
 
 struct Agent {
     id: &'static str,
@@ -766,16 +923,8 @@ const AGENTS: [Agent; 10] = [
         id: "claude",
         name: "Claude Code",
         hint: "messages arrive instantly",
-        installed: || agent::find_bin("claude").is_some(),
-        wired: |_| {
-            agent::find_bin("claude").is_some_and(|b| {
-                Command::new(b)
-                    .args(["mcp", "get", AGENT_NAME])
-                    .stdin(std::process::Stdio::null())
-                    .output()
-                    .is_ok_and(|o| o.status.success())
-            })
-        },
+        installed: || agent::find_bin("claude").is_some() || claude_config().exists(),
+        wired: |exe| has(claude_config(), &me(exe)),
         apply: claude,
     },
     Agent {
@@ -881,6 +1030,7 @@ pub struct Applied {
     pub lines: Vec<String>,
     pub notes: Vec<String>,
     /// The agents set up (or removed) without trouble.
+    failed: bool,
     pub agents: Vec<&'static str>,
 }
 
@@ -892,7 +1042,13 @@ pub fn apply(exe: &Path, install: &[&str], remove: &[&str], dry: bool) -> Applie
         if !removing && !install.contains(&a.id) {
             continue;
         }
-        match (a.apply)(exe, removing, dry) {
+        let result = (|| -> Result<Option<Report>> {
+            let mut plan = Plan::open(paths::home().join("setup"), dry)?;
+            let Some(mut report) = (a.apply)(exe, removing, &mut plan)? else { return Ok(None) };
+            plan.commit(&mut report)?;
+            Ok(Some(report))
+        })();
+        match result {
             Ok(Some(r)) => {
                 out.lines.push(format!("{}: {}", r.agent, r.lines.join("; ")));
                 out.notes.extend(r.notes);
@@ -900,8 +1056,9 @@ pub fn apply(exe: &Path, install: &[&str], remove: &[&str], dry: bool) -> Applie
             }
             Ok(None) => {}
             Err(e) => {
-                out.lines.push(format!("{}: skipped ({e:#})", a.name));
-                out.notes.push(format!("{} not set up: {e:#}", a.name));
+                out.failed = true;
+                out.lines.push(format!("{} 설정을 건너뛰었습니다. {e:#}", a.name));
+                out.notes.push(format!("{} 설정을 완료하지 못했습니다. {e:#}", a.name));
             }
         }
     }
@@ -913,11 +1070,11 @@ pub fn run(dry: bool, remove: bool) -> Result<()> {
     let exe = exe()?;
     let found = detect(&exe);
     let verb = if dry {
-        "Would change"
+        "설정 변경 미리 보기"
     } else if remove {
-        "Removing Reason Network"
+        "telos-rn 설정 제거"
     } else {
-        "Setting up Reason Network"
+        "telos-rn 설정 설치"
     };
     println!("{verb} ({}):", crate::util::tilde(&exe.display().to_string()));
     if found.is_empty() && !remove {
@@ -937,6 +1094,7 @@ pub fn run(dry: bool, remove: bool) -> Result<()> {
             println!("- {n}");
         }
     }
+    anyhow::ensure!(!out.failed, "일부 에이전트 설정을 변경하지 못했습니다.");
     Ok(())
 }
 
@@ -1001,41 +1159,171 @@ pub async fn doctor() -> Result<()> {
 mod tests {
     use super::*;
 
-    #[test]
-    fn grok_allow_rule() {
-        let mut doc: toml_edit::DocumentMut = "[permission]\nallow = [\"Bash(ls)\"]\n".parse().unwrap();
-        grok_allow(&mut doc, false);
-        grok_allow(&mut doc, false);
-        assert_eq!(doc.to_string(), "[permission]\nallow = [\"Bash(ls)\", \"MCPTool(telos-rn__*)\"]\n");
-        grok_allow(&mut doc, true);
-        assert_eq!(doc.to_string(), "[permission]\nallow = [\"Bash(ls)\"]\n");
-        let mut doc = toml_edit::DocumentMut::new();
-        grok_allow(&mut doc, false);
-        assert!(doc.to_string().contains("MCPTool(telos-rn__*)"));
-        grok_allow(&mut doc, true);
-        assert_eq!(doc.to_string(), "");
+    // §12.3, §13.1 RN-01, CFG-03, E2E-09. Each pass reloads the registry.
+    fn scratch() -> PathBuf {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("target").join(ulid::Ulid::generate().to_string());
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    fn wire(dir: &Path, remove: bool, dry: bool) -> Result<Report> {
+        let mut plan = Plan::open(dir.join("state"), dry)?;
+        let mut report = toml_agent(Path::new("/opt/telos-rn"), remove, &mut plan, "codex", dir.to_owned())?.unwrap();
+        plan.commit(&mut report)?;
+        Ok(report)
     }
 
     #[test]
-    fn hook_groups_merge_and_remove() {
-        let mut hooks = serde_json::from_value::<Map<String, Value>>(json!({
-            "Stop": [{ "hooks": [{ "type": "command", "command": "other-tool stop" }] }],
-            "PostToolUse": [{ "matcher": "*", "hooks": [{ "type": "command", "command": "/x/telos-rn hook codex post-tool-use" }] }],
-        }))
-        .unwrap();
-        let ours =
-            |e: &str| json!({ "hooks": [{ "type": "command", "command": format!("/y/telos-rn hook codex {e} ") }] });
-        merge_hook_groups(
-            &mut hooks,
-            "codex",
-            vec![("Stop", ours("stop")), ("PostToolUse", ours("post-tool-use"))],
-            false,
+    fn setup_preflights_both_files_and_never_adopts_an_unowned_value() {
+        let dir = scratch();
+        let cfg = dir.join("config.toml");
+        let hook = dir.join("hooks.json");
+        for bad in [
+            r#"{"hooks":{"Stop":[{"hooks":[{"command":"telos-rn hook codex stop"}]}]}}"#,
+            r#"{"hooks":{"SessionEnd":true}}"#,
+            "{",
+        ] {
+            fs::write(&hook, bad).unwrap();
+            assert!(wire(&dir, false, false).is_err());
+            assert!(!cfg.exists());
+            assert_eq!(fs::read_to_string(&hook).unwrap(), bad);
+        }
+        fs::write(&hook, "{}").unwrap();
+        let user = "[mcp_servers.telos-rn]\ncommand = 'user'\n";
+        fs::write(&cfg, user).unwrap();
+        assert!(wire(&dir, false, false).is_err());
+        wire(&dir, true, false).unwrap();
+        assert_eq!(fs::read_to_string(&cfg).unwrap(), user);
+        fs::remove_file(&cfg).unwrap();
+        wire(&dir, false, false).unwrap();
+        let installed = fs::read(&cfg).unwrap();
+        fs::remove_file(dir.join("state/setup.json")).unwrap();
+        assert!(wire(&dir, false, false).is_err());
+        wire(&dir, true, false).unwrap();
+        assert_eq!(fs::read(&cfg).unwrap(), installed);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn setup_backs_up_and_restores_only_unchanged_files() {
+        let dir = scratch();
+        let cfg = dir.join("config.toml");
+        let hook = dir.join("hooks.json");
+        let state = dir.join("state");
+        let before = "# keep\r\n[mcp_servers.other]\r\ncommand = 'mine'\r\n";
+        fs::write(&cfg, before).unwrap();
+        wire(&dir, false, true).unwrap();
+        assert!(!state.exists() && !hook.exists());
+        assert_eq!(fs::read_to_string(&cfg).unwrap(), before);
+        wire(&dir, false, false).unwrap();
+        let log = state.join("setup.json");
+        let bytes = fs::read(&log).unwrap();
+        let registry: Registry = serde_json::from_slice(&bytes).unwrap();
+        assert_eq!(registry.settings.len(), 6);
+        assert!(
+            registry
+                .settings
+                .iter()
+                .all(|s| s.owner == InstallOwner::RnFork && s.installed_digest.starts_with("sha256:"))
         );
-        assert_eq!(hooks["Stop"].as_array().unwrap().len(), 2, "keeps other tools' hooks");
-        assert_eq!(hooks["PostToolUse"].as_array().unwrap().len(), 1, "replaces our earlier hook");
-        merge_hook_groups(&mut hooks, "codex", vec![], true);
-        assert_eq!(hooks["Stop"].as_array().unwrap().len(), 1);
-        assert!(!hooks.contains_key("PostToolUse"));
+        let files: Vec<_> = fs::read_dir(&state).unwrap().map(|e| e.unwrap().path()).collect();
+        assert!(files.iter().any(
+            |p| p.extension().unwrap() == "diff" && fs::read_to_string(p).unwrap().contains("hooks.Stop.telos-rn")
+        ));
+        assert!(
+            files.iter().any(|p| p.extension().unwrap() == "bak-telos-rn" && fs::read_to_string(p).unwrap() == before)
+        );
+        wire(&dir, false, false).unwrap();
+        wire(&dir, true, true).unwrap();
+        assert_eq!(bytes, fs::read(&log).unwrap());
+        assert_eq!(files.len(), fs::read_dir(&state).unwrap().count());
+        wire(&dir, true, false).unwrap();
+        assert_eq!(fs::read_to_string(&cfg).unwrap(), before);
+        assert!(!hook.exists());
+        assert!(read_json(&log).unwrap()["settings"].as_array().unwrap().is_empty());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn remove_preserves_modified_mcp_hook_groups_and_later_additions() {
+        let dir = scratch();
+        let cfg = dir.join("config.toml");
+        let hook = dir.join("hooks.json");
+        let other = json!({"hooks":[{"command":"other-tool hook codex stop"}]});
+        fs::write(&hook, json!({"hooks":{"Stop":[other]}}).to_string()).unwrap();
+        wire(&dir, false, false).unwrap();
+        let modified = fs::read_to_string(&cfg).unwrap().replace("660", "661");
+        fs::write(&cfg, &modified).unwrap();
+        let mut doc = read_json(&hook).unwrap();
+        doc["hooks"]["Stop"][1]["hooks"][0]["timeout"] = json!(123);
+        doc["hooks"]["SessionStart"].as_array_mut().unwrap().insert(0, other.clone());
+        doc["later"] = json!(42);
+        fs::write(&hook, doc.to_string()).unwrap();
+        assert!(wire(&dir, false, false).is_err());
+        let result = wire(&dir, true, false).unwrap();
+        assert_eq!(result.notes.len(), 2);
+        assert_eq!(fs::read_to_string(&cfg).unwrap(), modified);
+        let after = read_json(&hook).unwrap();
+        assert_eq!(after["hooks"]["Stop"], doc["hooks"]["Stop"]);
+        assert_eq!(after["hooks"]["SessionStart"], json!([other]));
+        assert_eq!(after["later"], 42);
+        assert_eq!(after["hooks"].as_object().unwrap().len(), 2);
+        assert_eq!(read_json(&dir.join("state/setup.json")).unwrap()["settings"].as_array().unwrap().len(), 2);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn ambiguous_hooks_and_tampered_backups_are_not_used_for_removal() {
+        let dir = scratch();
+        let cfg = dir.join("config.toml");
+        let hook = dir.join("hooks.json");
+        fs::write(&cfg, "# before").unwrap();
+        wire(&dir, false, false).unwrap();
+        let installed = fs::read(&cfg).unwrap();
+        let state = dir.join("state");
+        let registry: Registry = serde_json::from_slice(&fs::read(state.join("setup.json")).unwrap()).unwrap();
+        let backup = state.join(registry.files[cfg.to_str().unwrap()].backup.as_ref().unwrap());
+        fs::write(&backup, "tampered").unwrap();
+        assert!(wire(&dir, true, false).is_err());
+        assert_eq!(fs::read(&cfg).unwrap(), installed);
+        fs::write(&backup, "# before").unwrap();
+        let mut v = read_json(&hook).unwrap();
+        let group = v["hooks"]["Stop"][0].clone();
+        v["hooks"]["Stop"] = json!([group, group]);
+        fs::write(&hook, v.to_string()).unwrap();
+        assert!(!wire(&dir, true, false).unwrap().notes.is_empty());
+        assert_eq!(read_json(&hook).unwrap(), json!({"hooks":{"Stop":[group,group]}}));
+        assert_eq!(fs::read_to_string(&cfg).unwrap(), "# before");
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn intervening_edit_rolls_back_only_our_earlier_writes() {
+        let dir = scratch();
+        let mut plan = Plan::open(dir.join("state"), false).unwrap();
+        let mut report =
+            toml_agent(Path::new("/opt/telos-rn"), false, &mut plan, "codex", dir.clone()).unwrap().unwrap();
+        fs::write(dir.join("hooks.json"), "user").unwrap();
+        assert!(plan.commit(&mut report).is_err());
+        assert_eq!(fs::read_to_string(dir.join("hooks.json")).unwrap(), "user");
+        assert!(!dir.join("config.toml").exists());
+        assert!(!dir.join("state/setup.json").exists());
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn grok_allow_rule() {
+        let mut doc: toml_edit::DocumentMut = "[permission]\nallow = [\"Bash(ls)\"]\n".parse().unwrap();
+        grok_allow(&mut doc, false).unwrap();
+        grok_allow(&mut doc, false).unwrap();
+        assert_eq!(doc.to_string(), "[permission]\nallow = [\"Bash(ls)\", \"MCPTool(telos-rn__*)\"]\n");
+        grok_allow(&mut doc, true).unwrap();
+        assert_eq!(doc.to_string(), "[permission]\nallow = [\"Bash(ls)\"]\n");
+        let mut doc = toml_edit::DocumentMut::new();
+        grok_allow(&mut doc, false).unwrap();
+        assert!(doc.to_string().contains("MCPTool(telos-rn__*)"));
+        grok_allow(&mut doc, true).unwrap();
+        assert_eq!(doc.to_string(), "");
     }
 
     const DSH_PATCH: &str = "# Your patch layer\n\n- id: agent-loop\n  config:\n    maxParallelToolCalls: 20\n";
