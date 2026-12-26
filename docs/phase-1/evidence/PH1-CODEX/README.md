@@ -6,9 +6,9 @@
 | 담당 | Codex, 세션 `01a2b340-1896-7a01-ad74-ed78a2044eba` |
 | Branch / Worktree | `ph1/codex` / `D:\worktree\TelosWeaver\ph1-codex` |
 | 기준 Commit | `master` `0230d85` |
-| 결과 Commit | OD-14에 따라 만들지 않았습니다. 통합 담당이 검토 후 기록합니다. |
+| 결과 Commit | `47cc5a8`(Codex 작업, 통합 담당 커밋, OD-14)와 이 문서의 실환경 결과·증거 추가 Commit |
 | 계약 기준 | [배정표](../../WORK_ALLOCATION.md) §1 `33e8292`, REQ1-003 |
-| 검증 범위 | 2026-12-27 Windows x64 `Psyki-HOME`에서 통합 담당이 실환경 시험 15개를 실행했습니다. 12개 통과, 3개 실패입니다. 후속 수정은 오프라인으로 검증했습니다. Linux는 미검증입니다. |
+| 검증 범위 | 2026-12-27 통합 담당이 실환경 시험 15개를 Windows x64 `windows-local`과 Linux x64 `psyki-nas`에서 실행했습니다. 후속 수정 뒤 두 Host 모두 14개 통과, `env_permission_request_is_denied` 1개 실패(권한 확장 요청이 생기지 않아 미검증)입니다. §4.1·§4.3 |
 
 ## 1. 수정 파일
 
@@ -73,7 +73,9 @@ Spec §7.3, AGENT-02·SESS-02에 따라 `turn/steer`에 현재 Thread ID와 `exp
 | `node crates/adapters/tests/fixtures/codex/task_mcp_server.cjs <log> OK` | 2026-12-27 | 동일 | 올바른 경로에서만 도구 호출 성공 | `initialize`·`tools/list` 응답, 정상 `tools/call`은 `OK`, 잘못된 경로는 `-32602`, 호출 로그 1건, 자격 본문 노출 없음 | 0 | 시험 서버 단독 실행 |
 | §6.1의 `env_` 전체 시험 | 2026-12-27 | Windows x64 / windows-local | §6.2의 15개 조건 | 통합 담당 실행, 수정 전 12개 통과·3개 실패, 125.09초 | 실패 | 실환경 |
 | `codex app-server generate-json-schema --experimental --out target\sandbox-temp\app-schema` | 2026-12-27 | Windows x64 / Psyki-HOME | 설치 버전의 요청·응답 확인 | `TurnSteerParams`·`TurnSteerResponse`와 구현 일치 | 0 | 로컬 CLI, 모델 호출 없음 |
-| §6.1의 Linux 시험 | 미실행 | psyki-nas | §6.2의 15개 조건 | 미검증 | 해당 없음 | 실환경 |
+| 후속 수정 뒤 Windows 재시험 2개 | 2026-12-27 | Windows x64 / windows-local | approval·steering 조건 | 2개 모두 통과 | 0 | 실환경 |
+| §6.1의 Linux `env_` 전체 시험 | 2026-12-27 | Linux x64 / psyki-nas | §6.2의 15개 조건 | 13개 통과, 2개 실패. Task MCP 실패는 `node` 미설정 때문이며 재실행해 통과(§4.3). 최종 14개 통과·1개 실패 | 실패 | 실환경 |
+| `cargo test --offline --workspace`, `cargo clippy ... -D warnings` | 2026-12-27 | Linux x64 / psyki-nas | 실패 0개, 경고 0개 | 모두 통과 | 0 | 단위·Contract·Mock |
 
 - rustc·Cargo `1.100.0`, Node `24.22.1`을 사용했습니다. CLI·확장 버전은 §4.1에 기록했습니다. RN 버전은 측정하지 않았습니다.
 - 최초 `cargo test --offline -p telos-adapters --lib codex`에서 기존 manifest 시험의 임시 폴더 생성이 Windows 오류 5로 실패했습니다. Sandbox 쓰기 범위에 맞춰 오프라인 검사 프로세스에만 아래 설정을 적용하고 다시 실행했습니다. 실환경 시험은 새 Shell에서 실행해 주십시오.
@@ -124,6 +126,28 @@ Thread `01a2b34f-8ac5-7930-8b0a-511af8fed6e6`의 보관 기록 `.codex/archived_
 조정 입력은 대기 완료 약 10초 전에 같은 Turn에 기록됐습니다. 모델이 최초 답변 지시를 따른 사실은 확인되지만 그 이유는 기록만으로 확정할 수 없습니다. 요청 형식이나 전송 지연 문제를 뒷받침하는 근거가 없어 `send_input`을 유지했습니다. 시험은 최초 프롬프트에서 `ORIGINAL` 지시를 없애고 후속 입력에만 `RESULT_CODE=C3_STEERED`를 넣습니다. 대기를 15초로 늘리고 `command_execution` 시작 후 조정하며 같은 도구 호출의 성공도 확인합니다. 최종 답변 확인 전에 `thread/read`로 Turn 수와 ID를 검사하고 조정 문구가 조회되는지 출력합니다.
 
 **권한 확장** — `item/permissions/requestApproval`이 관찰되지 않아 실제 거부 동작을 판정할 수 없습니다. 시험과 통과 기준은 유지했습니다.
+
+### 4.3 후속 수정 뒤 실환경 결과와 증거 추가 (통합 담당)
+
+**Windows 재시험** — 로그 `D:\worktree\TelosWeaver\_logs\ph1-codex.live-windows.2.log`. 같은 CLI·모델로 두 시험을 실행했습니다.
+
+| 시험 | 결과 | Thread |
+|---|---|---|
+| `env_approval_allow_and_deny_control_the_write` | 통과. Deny 뒤 파일 없음, Allow 뒤 `C3_APPROVED` | `01a2b359-3287-…`(Deny), `01a2b359-54d4-…`(Allow), 모두 Archive |
+| `env_steering_updates_the_same_turn` | 통과. 응답 `C3_STEERED`, `thread/read`에서 조정 입력 확인 | `01a2b359-7653-7803-b397-3819a243a7b3`, Archive |
+
+**Linux** — `psyki-nas`의 Worktree `~/tw-ph1-codex`(Commit `47cc5a8`), 확장 `openai.chatgpt` `26.1218.51550-linux-x64`의 `codex-cli 0.180.0-alpha.5.1`, `gpt-6-luna`·`low`. 로그 `ph1-codex.live-linux.log`, `ph1-codex.live-linux.2.log`. Thread Archive 18건 모두 성공했습니다.
+
+| 시험 | 결과 |
+|---|---|
+| `env_steering_updates_the_same_turn`, `env_approval_allow_and_deny_control_the_write` | 통과(SB-08 판정 대상) |
+| `env_cancel`, `env_capability_metadata_has_no_model_calls`, `env_capsule_transfers_only_resolved_input`, `env_discovery`, `env_file_change_request_is_denied`, `env_invalid_model`, `env_managed_smoke`, `env_resume_fork`, `env_tool_allowed`, `env_tool_denied`, `env_vscode_listing_fresh_resume_and_fork` | 통과 |
+| `env_task_mcp_only_in_bound_run_and_config_unchanged` | 첫 실행 실패: 로그인 Shell에 nvm이 올라오지 않아 `TELOS_CODEX_NODE`가 비었습니다. `. ~/.nvm/nvm.sh` 뒤 Node `v24.22.1`로 재실행해 통과, MCP 승인 요청 0건 |
+| `env_permission_request_is_denied` | 실패. 응답 `UNAVAILABLE`, 권한 확장 요청 없음. Windows와 같이 미검증 |
+
+Linux에서 Task MCP 시험을 실행할 때는 §6.1 명령 앞에 `export NVM_DIR="$HOME/.nvm"; . "$NVM_DIR/nvm.sh"`를 넣어 주십시오.
+
+**증거 추가** — 위 결과로 `capabilities.rs`에 `phase1_evidence()`를 추가했습니다. 두 Host의 `codex-cli 0.180.0-alpha.5.1`·확장 `26.1218.51550`에서 `managed_run`·`event_stream`·`cancel`·`native_resume`·`native_fork`·`vscode_listing`(기본 DB 목록)·`send_input`·`answer_approval`(명령 승인)을 통과 증거로 넣었습니다. 추가 뒤 Windows `env_capability_metadata_has_no_model_calls`에서 8개 키가 모두 `supported`로 판정됐습니다. 권한 확장·파일 변경 Allow는 증거에 넣지 않았습니다.
 
 ## 5. 반례 결과
 
@@ -199,7 +223,7 @@ cargo test --offline -p telos-adapters --lib codex::tests::environment::env_ -- 
 | 항목 | 판정과 후속 조치 |
 |---|---|
 | SB-05 | 특정 Turn Resume는 미구현을 유지합니다. |
-| SB-08 | Linux 제어 시험을 실행할 수 있게 했습니다. `psyki-nas`에서 두 시험이 각각 통과할 때까지 해당 키는 미검증입니다. 통과하면 Host·플랫폼·버전별 증거를 추가해 주십시오. |
+| SB-08 | 2026-12-27 `psyki-nas`에서 두 시험 통과(§4.3). 증거를 추가해 해소했습니다. |
 | SB-09 | Windows에서 파일 변경 요청의 자동 거부를 확인했습니다. Allow는 미검증입니다. 권한 확장 요청은 없었고 시험 MCP 도구 호출은 승인 요청 없이 성공했습니다. 두 승인 경로는 미검증으로 유지합니다. |
 | SB-10 | Codex에는 H0 공통 판정을 적용했습니다. 현재 백로그의 Antigravity 항목은 PH1-AGY에서 별도로 판정합니다. |
 | SB-11 | Codex Adapter의 Version 누락 거부는 Mock에서, 새 Thread 입력과 이전 대화 분리는 Windows 실환경에서 확인했습니다. CONTEXT·MASTER 연동과 Provider 간 인계는 남아 있습니다. |

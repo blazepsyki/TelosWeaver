@@ -8,7 +8,7 @@ use telos_schema::{
 
 const CLI: &str = "codex-cli 0.164.0-alpha.11.1";
 const EXTENSION: &str = "26.1021.22027";
-/// Phase 0 environment evidence only. See Spec §7.1, REQ-024 and H0 D11/D14.
+/// Phase 0 and PH1-CODEX environment evidence. See Spec §7.1, REQ-024 and H0 D11/D14.
 pub fn builtin_evidence() -> Vec<CapabilityEvidence> {
     let mut evidence = Vec::new();
     for (host, platform) in [("windows-local", "win32-x64"), ("psyki-nas", "linux-x64")] {
@@ -66,6 +66,47 @@ pub fn builtin_evidence() -> Vec<CapabilityEvidence> {
                 "2026-10-26",
                 "CAPABILITY",
             );
+        }
+    }
+    evidence.extend(phase1_evidence());
+    evidence
+}
+
+/// PH1-CODEX 실환경 결과(통합 담당 실행, 2026-12-27). `docs/phase-1/evidence/PH1-CODEX/README.md` §4.1·§4.3.
+/// `permissions` 승인 경로는 요청이 관찰되지 않아 넣지 않았습니다(SB-09).
+fn phase1_evidence() -> Vec<CapabilityEvidence> {
+    const CLI_PH1: &str = "codex-cli 0.180.0-alpha.5.1";
+    const EXTENSION_PH1: &str = "26.1218.51550";
+    let mut evidence = Vec::new();
+    for (host, platform) in [("windows-local", "win32-x64"), ("psyki-nas", "linux-x64")] {
+        for (key, test) in [
+            (keys::MANAGED_RUN, "env_managed_smoke"),
+            (keys::EVENT_STREAM, "env_managed_smoke"),
+            (keys::CANCEL, "env_cancel"),
+            (keys::NATIVE_RESUME, "env_resume_fork"),
+            (keys::NATIVE_FORK, "env_resume_fork"),
+            (
+                keys::VSCODE_LISTING,
+                "env_vscode_listing_fresh_resume_and_fork",
+            ),
+            (keys::SEND_INPUT, "env_steering_updates_the_same_turn"),
+            (
+                keys::ANSWER_APPROVAL,
+                "env_approval_allow_and_deny_control_the_write",
+            ),
+        ] {
+            evidence.push(CapabilityEvidence {
+                key: key.into(),
+                provider: super::PROVIDER_ID.into(),
+                host_id: host.into(),
+                platform: platform.into(),
+                cli_version: CLI_PH1.into(),
+                extension_version: Some(EXTENSION_PH1.into()),
+                test: test.into(),
+                passed: true,
+                checked_at: "2026-12-27T00:00:00Z".into(),
+                evidence_ref: "docs/phase-1/evidence/PH1-CODEX/README.md".into(),
+            });
         }
     }
     evidence
