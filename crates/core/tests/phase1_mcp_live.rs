@@ -23,7 +23,7 @@ use telos_core::{
     master::PlanSettings,
     mcp::CoreTaskMcpConfig,
     persistence::{StateWrite, Store, WriteBatch},
-    scheduler::{Actor, RunAdmission, Scheduler},
+    scheduler::{Actor, RunAdmission, RunReport, Scheduler},
 };
 use telos_schema::*;
 
@@ -37,9 +37,10 @@ fn model() -> String {
     std::env::var("TELOS_H1_MODEL").unwrap_or_else(|_| "haiku".into())
 }
 
-fn settings_toml() -> String {
+fn settings_toml(extra: &str) -> String {
     format!(
-        r#"
+        r#"{extra}
+
 [permissions]
 providers = ["{p}"]
 hostIds = ["{HOST}"]
@@ -62,15 +63,19 @@ models = ["{m}"]
     )
 }
 
+fn agent() -> AgentSelection {
+    AgentSelection {
+        provider: provider(),
+        model: Some(model()),
+        role: "worker".into(),
+    }
+}
+
 fn worker() -> TaskSpec {
     let mut task = fixtures::task_spec();
     task.id = "w-mcp".into();
     task.plan_id = PLAN_ID.into();
-    task.agent = AgentSelection {
-        provider: provider(),
-        model: Some(model()),
-        role: "worker".into(),
-    };
+    task.agent = agent();
     task.workspace = WorkspaceRequest {
         mode: WorkspaceMode::None,
         workspace_id: None,
@@ -114,14 +119,23 @@ fn plan_settings() -> PlanSettings {
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-#[ignore = "runs the real provider CLI with the Task MCP subcommand (H2)"]
-async fn real_worker_reports_through_task_mcp() {
-    let dir = TempDir::new("mcp-live");
+struct Live {
+    _dir: TempDir,
+    state_dir: std::path::PathBuf,
+    core: Arc<Phase1Core>,
+    server: ApiServer,
+}
+
+/// 실제 Local API 서버·Task MCP와 함께 Core를 열고 Plan 하나를 저장합니다.
+async fn start(name: &str, extra: &str) -> Live {
+    let dir = TempDir::new(name);
     let project = dir.root.join("project");
     std::fs::create_dir_all(&project).unwrap();
     write(&project.join("README.md"), "Task MCP live project\n");
-    write(&user_config_path(&dir.root.join("host")), &settings_toml());
+    write(
+        &user_config_path(&dir.root.join("host")),
+        &settings_toml(extra),
+    );
 
     let runtime: Arc<dyn ProcessRuntime> = Arc::new(NativeRuntime);
     let rule = match provider().as_str() {
@@ -204,31 +218,41 @@ async fn real_worker_reports_through_task_mcp() {
             expected_version: None,
         }]))
         .unwrap();
-    core.scheduler
-        .register_tasks(Actor::User, vec![worker()], "register-w-mcp")
-        .await
-        .unwrap();
+    Live {
+        _dir: dir,
+        state_dir,
+        core,
+        server,
+    }
+}
+
+/// Worker Run을 시작하고 끝날 때까지 기다립니다.
+async fn run_worker(live: &Live, task_id: &str) -> (String, RunReport) {
+    let core = &live.core;
     let mut reports = core.host.subscribe();
     let started = std::time::Instant::now();
     let RunAdmission::Started { run_id } = core
         .scheduler
         .request_run(
             Actor::User,
-            "w-mcp",
+            task_id,
             SessionRequest {
                 mode: SessionMode::Fresh,
                 source_session_id: None,
                 source_turn_id: None,
                 capsule_version_id: None,
             },
-            "run-w-mcp",
+            &format!("run-{task_id}"),
         )
         .await
         .unwrap()
     else {
         panic!("the run was queued")
     };
-    let credential = state_dir.join("task-mcp").join(format!("{run_id}.json"));
+    let credential = live
+        .state_dir
+        .join("task-mcp")
+        .join(format!("{run_id}.json"));
     assert!(credential.is_file(), "the run has a Task MCP credential");
     let report = tokio::time::timeout(Duration::from_secs(600), async {
         loop {
@@ -247,17 +271,11 @@ async fn real_worker_reports_through_task_mcp() {
         started.elapsed().as_secs_f64(),
         report.message
     );
+    (run_id, report)
+}
 
-    // 도구 호출을 이벤트에서 확인합니다.
-    let events = core.store.run_events(&run_id, 1, 10_000).unwrap();
-    let tools: Vec<String> = events
-        .iter()
-        .filter_map(|e| match ProviderEventPayload::parse(e.kind, &e.payload) {
-            Ok(ProviderEventPayload::ToolStarted(t)) => Some(t.name),
-            _ => None,
-        })
-        .collect();
-    println!("tools: {tools:?}");
+fn tools(core: &Phase1Core, run_id: &str) -> Vec<String> {
+    let events = core.store.run_events(run_id, 1, 10_000).unwrap();
     for e in &events {
         if let Ok(ProviderEventPayload::Error(error)) =
             ProviderEventPayload::parse(e.kind, &e.payload)
@@ -265,6 +283,33 @@ async fn real_worker_reports_through_task_mcp() {
             println!("error event: {}", serde_json::to_string(&error).unwrap());
         }
     }
+    events
+        .iter()
+        .filter_map(|e| match ProviderEventPayload::parse(e.kind, &e.payload) {
+            Ok(ProviderEventPayload::ToolStarted(t)) => Some(t.name),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "runs the real provider CLI with the Task MCP subcommand (H2)"]
+async fn real_worker_reports_through_task_mcp() {
+    let live = start("mcp-live", "").await;
+    let core = live.core.clone();
+    core.scheduler
+        .register_tasks(Actor::User, vec![worker()], "register-w-mcp")
+        .await
+        .unwrap();
+    let (run_id, report) = run_worker(&live, "w-mcp").await;
+    let credential = live
+        .state_dir
+        .join("task-mcp")
+        .join(format!("{run_id}.json"));
+
+    // 도구 호출을 이벤트에서 확인합니다.
+    let tools = tools(&core, &run_id);
+    println!("tools: {tools:?}");
     assert_eq!(report.status, RunStatus::Succeeded, "{:?}", report.message);
     assert!(
         tools.iter().any(|t| t.contains("report_task_result")),
@@ -298,5 +343,95 @@ async fn real_worker_reports_through_task_mcp() {
     assert!(artifacts.iter().any(|v| v.output_name == "task-report"));
     // Run이 끝나면 자격 파일을 폐기합니다.
     assert!(!credential.exists(), "the credential was revoked");
-    server.shutdown().await.unwrap();
+    live.server.shutdown().await.unwrap();
+}
+
+/// 기본 예산은 Provider 동시 실행이 1이라 같은 Provider 자식을 지금 실행할 수 없어 위임을 거부합니다(OD-31).
+/// 이 시험은 동시 실행 2를 둔 `default` 예산으로 실제 Worker의 위임을 확인합니다.
+const TWO_SLOTS: &str = r#"
+[[budgetProfiles]]
+id = "default"
+runTimeoutSecs = 600
+waitTimeoutSecs = 600
+requireExactCost = false
+masterReserveTasks = 0
+[budgetProfiles.limits]
+providerConcurrency = 2
+maxDelegationDepth = 3
+maxPlanTasks = 32
+executionRetryLimit = 0
+reworkLimit = 2
+"#;
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "runs the real provider CLI with the Task MCP subcommand (DELEG-01)"]
+async fn real_worker_delegates_a_child_through_task_mcp() {
+    let live = start("mcp-deleg", TWO_SLOTS).await;
+    let core = live.core.clone();
+    let child = serde_json::json!({
+        "idempotencyKey": "child-1",
+        "type": "general",
+        "objective": "Reply with the single word: child",
+        "agent": agent(),
+        "workspace": {"mode": "none", "hostId": HOST, "readOnly": true},
+        "waitForResult": false,
+    });
+    let mut parent = worker();
+    parent.id = "w-deleg".into();
+    parent.objective = format!(
+        "You have an MCP server named \"telos\". Do exactly these two steps and nothing else. \
+         Step 1: call its tool delegate_task with this exact input: {child}. \
+         Step 2: call its tool report_task_result with this exact input: \
+         {{\"idempotencyKey\": \"report-1\", \"summary\": \"delegated\", \"outputs\": \
+         [{{\"source\": \"inline\", \"outputName\": \"answer\", \"contentType\": \"text/plain\", \"text\": \"delegated\"}}], \
+         \"unresolved\": []}}. Then reply with the single word: done"
+    );
+    core.scheduler
+        .register_tasks(Actor::User, vec![parent], "register-w-deleg")
+        .await
+        .unwrap();
+    let mut reports = core.host.subscribe();
+    let (run_id, report) = run_worker(&live, "w-deleg").await;
+    let tools = tools(&core, &run_id);
+    println!("tools: {tools:?}");
+    assert_eq!(report.status, RunStatus::Succeeded, "{:?}", report.message);
+    assert!(
+        tools.iter().any(|t| t.contains("delegate_task")),
+        "{tools:?}"
+    );
+
+    // 자식 Task는 부모 아래에 깊이 1로 등록되고, Scheduler가 실제 Provider로 실행합니다.
+    let children: Vec<TaskRecord> = core
+        .store
+        .plan_tasks(PLAN_ID)
+        .unwrap()
+        .into_iter()
+        .filter(|t| t.spec.parent_task_id.as_deref() == Some("w-deleg"))
+        .collect();
+    assert_eq!(children.len(), 1, "{children:?}");
+    let child = &children[0];
+    assert_eq!(child.delegation_depth, 1);
+    assert_eq!(child.spec.agent.provider, provider());
+    let child_report = tokio::time::timeout(Duration::from_secs(600), async {
+        loop {
+            let task = core.store.task(&child.spec.id).unwrap().unwrap();
+            if task.status == TaskStatus::Executed {
+                return task;
+            }
+            match tokio::time::timeout(Duration::from_secs(5), reports.recv()).await {
+                Ok(Ok(r)) => println!("report {}: {:?} {:?}", r.run_id, r.status, r.message),
+                Ok(Err(e)) => panic!("reports closed: {e}"),
+                Err(_) => {}
+            }
+        }
+    })
+    .await
+    .expect("the child task ran");
+    println!("child {}: {:?}", child_report.spec.id, child_report.status);
+    let runs = core.store.task_runs(&child.spec.id).unwrap();
+    assert!(
+        runs.iter().any(|r| r.status == RunStatus::Succeeded),
+        "{runs:?}"
+    );
+    live.server.shutdown().await.unwrap();
 }
