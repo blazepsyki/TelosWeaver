@@ -5,6 +5,8 @@
 //! `telos_schema::session_fallback`으로 Capsule로 대체해 `fallback`에 기록합니다.
 
 mod local;
+mod usage;
+pub use usage::{usage_record, usage_role};
 
 pub use local::{
     CAPSULE_OUTPUT_NAME, LocalContextBuilder, LocalContextConfig, MAX_INLINE_INPUT_BYTES,

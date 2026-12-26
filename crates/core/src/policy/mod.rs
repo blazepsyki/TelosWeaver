@@ -8,7 +8,10 @@
 //! - Phase 0 조회 구현은 운영자 정책 파일(`telos_core::integration::LocalRunPolicy`)입니다.
 //!   정식 정책 서비스가 생기면 이 Trait의 구현만 바꿉니다.
 
+mod config;
 mod validator;
+
+pub use config::{ConfigPolicy, DEFAULT_BUDGET_PROFILE, default_budget_profile};
 
 pub use validator::{Caller, PHASE0_EXECUTED_KINDS, validate};
 

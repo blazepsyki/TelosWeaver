@@ -1,0 +1,659 @@
+//! Phase 1 실행 감독 (PH1-HOST, §7.2·§7.3·§9.1·§14). Scheduler의 [`RunExecutor`]를 구현합니다.
+//!
+//! - 시작: 저장된 `ContextSnapshot`의 설정 Digest가 지금 설정과 같을 때만 실행합니다(REQ1-005). 실행 폴더와 Prompt는
+//!   Snapshot에서 만들어 [`LaunchBoard`]에 적고 Adapter를 부릅니다. Adapter가 오류를 돌려주면 시작하지 않은 것입니다.
+//! - 감시: 이벤트를 순서·크기 검사 뒤 저장소에 남기고(`append_run_events`), `usage` 이벤트는 사용량 기록으로 남깁니다.
+//!   검사·저장에 실패하면 Run을 취소하고 결과 불명(`Interrupted`)으로 보고합니다.
+//! - 종료: 성공한 Run은 Git Worktree를 고정·Diff하고 계약 출력을 등록한 뒤 결과 참조(`task-result`)를 붙입니다.
+//!   출력 계약을 채우지 못하면 실패로 보고합니다. 끝으로 [`Scheduler::on_run_finished`]를 부릅니다.
+//! - Adapter가 프로세스 ID를 주지 않으므로 [`ProcessEvidence`]는 남기지 않습니다. Core가 다시 시작하면 Scheduler가
+//!   전달된 Run을 확인 불가로 보고 대조를 기다립니다 (§14.3).
+use std::{
+    collections::HashMap,
+    path::PathBuf,
+    sync::{Arc, Mutex, OnceLock, Weak},
+    time::Duration,
+};
+
+use async_trait::async_trait;
+use futures::StreamExt;
+use telos_adapters::{AdapterError, AgentAdapter};
+use telos_schema::{
+    ArtifactHolder, ArtifactKind, ArtifactVersionRef, ContextSnapshot, FailureKind,
+    PROVIDER_EVENT_SCHEMA_VERSION, ProcessEvidence, ProviderEvent, ProviderEventPayload,
+    ReportedOutput, RunContext, RunEventViolation, RunStarted, RunStatus, TaskSpec, WorkspaceMode,
+    check_run_events,
+};
+use tokio::{sync::broadcast, task::JoinHandle};
+
+use super::{LaunchBoard, LaunchPlan, assistant_text, run_outcome};
+use crate::{
+    artifact::{ArtifactStore, OutputOrigin, check_output_contract, register_reported_outputs},
+    config::ConfigService,
+    context::{CAPSULE_OUTPUT_NAME, ContextBuilder, usage_record},
+    persistence::{StateWrite, Store, WriteBatch},
+    scheduler::{ExecutorError, RunExecutor, RunReport, Scheduler},
+    workspace::{DIFF_OUTPUT_NAME, WorkspaceManager},
+};
+
+/// Run 하나가 남길 수 있는 이벤트 수와 크기입니다. 넘으면 취소하고 `resource_limit` 실패로 보고합니다 (§15).
+pub const MAX_RUN_EVENTS: usize = 50_000;
+pub const MAX_RUN_EVENT_BYTES: usize = 16 * 1024 * 1024;
+/// 이벤트 하나의 최대 크기입니다.
+pub const MAX_EVENT_BYTES: usize = 1024 * 1024 - 1024;
+/// 취소 뒤 종료 이벤트를 기다리는 시간입니다.
+const DRAIN_TIMEOUT: Duration = Duration::from_secs(20);
+
+#[derive(Debug, Clone)]
+pub struct HostConfig {
+    pub project_root: PathBuf,
+    /// `none` Workspace Run의 실행 폴더를 둘 곳(Task별 하위 폴더)입니다.
+    pub scratch_dir: PathBuf,
+}
+
+pub struct HostDeps {
+    pub store: Arc<dyn Store>,
+    pub artifacts: Arc<dyn ArtifactStore>,
+    pub workspace: Arc<dyn WorkspaceManager>,
+    pub context: Arc<dyn ContextBuilder>,
+    pub settings: Arc<dyn ConfigService>,
+    pub adapters: Vec<Arc<dyn AgentAdapter>>,
+    pub board: Arc<LaunchBoard>,
+    pub config: HostConfig,
+}
+
+struct ActiveRun {
+    adapter: Arc<dyn AgentAdapter>,
+    monitor: Option<JoinHandle<()>>,
+}
+
+struct Inner {
+    store: Arc<dyn Store>,
+    artifacts: Arc<dyn ArtifactStore>,
+    workspace: Arc<dyn WorkspaceManager>,
+    context: Arc<dyn ContextBuilder>,
+    settings: Arc<dyn ConfigService>,
+    adapters: HashMap<String, Arc<dyn AgentAdapter>>,
+    board: Arc<LaunchBoard>,
+    config: HostConfig,
+    scheduler: OnceLock<Weak<dyn Scheduler>>,
+    active: Mutex<HashMap<String, ActiveRun>>,
+    reports: broadcast::Sender<RunReport>,
+}
+
+/// Scheduler가 쓰는 실행 감독입니다. 복제해도 같은 감독을 가리킵니다.
+#[derive(Clone)]
+pub struct HostExecutor {
+    inner: Arc<Inner>,
+}
+
+impl HostExecutor {
+    pub fn new(deps: HostDeps) -> Self {
+        Self {
+            inner: Arc::new(Inner {
+                store: deps.store,
+                artifacts: deps.artifacts,
+                workspace: deps.workspace,
+                context: deps.context,
+                settings: deps.settings,
+                adapters: deps
+                    .adapters
+                    .into_iter()
+                    .map(|a| (a.id().to_owned(), a))
+                    .collect(),
+                board: deps.board,
+                config: deps.config,
+                scheduler: OnceLock::new(),
+                active: Mutex::new(HashMap::new()),
+                reports: broadcast::channel(256).0,
+            }),
+        }
+    }
+
+    /// 종료 보고를 받을 Scheduler를 연결합니다. 순환 참조를 만들지 않도록 약한 참조로 둡니다. 두 번째 호출은 무시합니다.
+    pub fn attach(&self, scheduler: &Arc<dyn Scheduler>) {
+        let _ = self.inner.scheduler.set(Arc::downgrade(scheduler));
+    }
+
+    /// Scheduler에 전달한 종료 보고입니다.
+    pub fn subscribe(&self) -> broadcast::Receiver<RunReport> {
+        self.inner.reports.subscribe()
+    }
+
+    pub fn active_runs(&self) -> Vec<String> {
+        let mut runs: Vec<_> = self.inner.active.lock().unwrap().keys().cloned().collect();
+        runs.sort();
+        runs
+    }
+
+    /// 활성 Run을 모두 취소하고 종료 보고까지 기다립니다. 기한 안에 끝나지 않은 Run ID를 돌려줍니다.
+    pub async fn shutdown(&self, timeout: Duration) -> Vec<String> {
+        let runs: Vec<(String, Arc<dyn AgentAdapter>)> = self
+            .inner
+            .active
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|(id, run)| (id.clone(), run.adapter.clone()))
+            .collect();
+        for (id, adapter) in &runs {
+            let _ = adapter.cancel_run(id).await;
+        }
+        let deadline = tokio::time::Instant::now() + timeout;
+        loop {
+            let left = self.active_runs();
+            if left.is_empty() || tokio::time::Instant::now() >= deadline {
+                return left;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
+    /// 감시를 멈추고 프로세스만 정리합니다. 저장소와 Scheduler에는 아무것도 보고하지 않습니다.
+    /// Core가 비정상 종료한 상황을 재현하는 시험용입니다.
+    pub async fn abandon(&self) {
+        let runs: Vec<(String, ActiveRun)> = self.inner.active.lock().unwrap().drain().collect();
+        for (id, run) in runs {
+            if let Some(monitor) = run.monitor {
+                monitor.abort();
+            }
+            let _ = run.adapter.cancel_run(&id).await;
+            let mut events = run.adapter.events(&id, 0);
+            let _ = tokio::time::timeout(DRAIN_TIMEOUT, async {
+                while events.next().await.is_some() {}
+            })
+            .await;
+            self.inner.board.remove(&id);
+        }
+    }
+}
+
+fn describe(error: &AdapterError) -> String {
+    match error {
+        AdapterError::UnsupportedCapability { capability, reason } => {
+            format!("unsupported capability {capability}: {reason}")
+        }
+        AdapterError::Failure { kind, message } => format!("{kind:?}: {message}"),
+        AdapterError::UnknownRun { run_id } => format!("unknown run {run_id}"),
+        AdapterError::IdempotencyConflict { idempotency_key } => {
+            format!("idempotency conflict {idempotency_key}")
+        }
+        AdapterError::EventsUnavailable { run_id, .. } => format!("events unavailable {run_id}"),
+        other => format!("{other:?}"),
+    }
+}
+
+/// Task ID를 폴더 이름으로 씁니다. 영문·숫자·`-`·`_` 밖의 글자는 `_`로 바꿉니다.
+fn scratch_name(task_id: &str) -> String {
+    task_id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect()
+}
+
+/// 목표·제약·기대 출력입니다. 문맥 본문(`render_prompt`)은 뒤에 붙입니다.
+pub fn task_prompt(task: &TaskSpec) -> String {
+    let mut text = task.objective.clone();
+    if !task.constraints.is_empty() {
+        text.push_str("\n\nConstraints:");
+        for constraint in &task.constraints {
+            text.push_str("\n- ");
+            text.push_str(constraint);
+        }
+    }
+    let files: Vec<_> = task
+        .outputs
+        .iter()
+        .filter_map(|o| {
+            o.relative_path
+                .as_ref()
+                .map(|p| format!("{} ({p})", o.name))
+        })
+        .collect();
+    if !files.is_empty() {
+        text.push_str("\n\nWrite these outputs in the working directory:");
+        for output in files {
+            text.push_str("\n- ");
+            text.push_str(&output);
+        }
+    }
+    let replies: Vec<_> = task
+        .outputs
+        .iter()
+        .filter(|o| o.relative_path.is_none() && o.kind == ArtifactKind::Text)
+        .map(|o| o.name.clone())
+        .collect();
+    if replies.len() == 1 {
+        text.push_str(&format!(
+            "\n\nYour final reply is recorded as the output `{}`.",
+            replies[0]
+        ));
+    }
+    text
+}
+
+/// Task가 모델을 정하지 않았으면 Snapshot 설정의 Provider 모델 목록 첫 항목(마스터는 `master.model`)을 씁니다.
+fn default_model(task: &TaskSpec, snapshot: &ContextSnapshot) -> Option<String> {
+    if let Some(model) = &task.agent.model {
+        return Some(model.clone());
+    }
+    let config = snapshot.resolved_config.as_ref()?;
+    let value = |key: &str| {
+        config
+            .settings
+            .iter()
+            .find(|s| s.key == key)
+            .map(|s| &s.value)
+    };
+    if task.agent.role == "master"
+        && value("master.provider").and_then(|v| v.as_str()) == Some(task.agent.provider.as_str())
+        && let Some(model) = value("master.model").and_then(|v| v.as_str())
+    {
+        return Some(model.to_owned());
+    }
+    value(&format!("providers.{}.models", task.agent.provider))
+        .and_then(|v| v.as_array())
+        .and_then(|models| models.first())
+        .and_then(|m| m.as_str())
+        .map(str::to_owned)
+}
+
+#[async_trait]
+impl RunExecutor for HostExecutor {
+    async fn start(
+        &self,
+        task: &TaskSpec,
+        context: &RunContext,
+        snapshot: &ContextSnapshot,
+    ) -> Result<(RunStarted, Option<ProcessEvidence>), ExecutorError> {
+        let inner = &self.inner;
+        let rejected = |reason: String| ExecutorError::Rejected { reason };
+        let adapter = inner
+            .adapters
+            .get(&task.agent.provider)
+            .cloned()
+            .ok_or_else(|| {
+                rejected(format!(
+                    "provider {} is not registered",
+                    task.agent.provider
+                ))
+            })?;
+        if snapshot.run_id != context.run_id || snapshot.task_id != task.id {
+            return Err(rejected(
+                "the context snapshot belongs to another run".into(),
+            ));
+        }
+
+        // REQ1-005: Snapshot 뒤 설정이 바뀌었으면 고정한 계약과 다른 조건으로 실행하지 않습니다.
+        if let Some(pinned) = &snapshot.resolved_config {
+            let settings = inner.settings.clone();
+            let root = inner.config.project_root.clone();
+            let current = tokio::task::spawn_blocking(move || settings.resolve(&root)).await;
+            match current {
+                Ok(Ok((config, _))) if config.digest == pinned.digest => {}
+                Ok(Ok(_)) => {
+                    return Err(rejected(
+                        "configuration changed after the context snapshot".into(),
+                    ));
+                }
+                _ => return Err(rejected("configuration could not be resolved".into())),
+            }
+        }
+
+        let cwd = match snapshot
+            .environment
+            .cwd
+            .as_deref()
+            .filter(|c| !c.is_empty())
+        {
+            Some(cwd) => PathBuf::from(cwd),
+            None => {
+                // Task별로 같은 폴더를 씁니다. Provider가 Session을 실행 폴더 기준으로 찾으므로(Claude 등)
+                // Run마다 바꾸면 같은 Task의 Resume이 실패합니다.
+                let scratch = inner.config.scratch_dir.join(scratch_name(&task.id));
+                std::fs::create_dir_all(&scratch)
+                    .map_err(|e| rejected(format!("scratch folder could not be created: {e}")))?;
+                scratch
+            }
+        };
+        let mut prompt = task_prompt(task);
+        let material = inner.context.render_prompt(snapshot);
+        if !material.trim().is_empty() {
+            prompt.push_str("\n\n");
+            prompt.push_str(&material);
+        }
+        inner.board.put(
+            &context.run_id,
+            LaunchPlan {
+                provider: task.agent.provider.clone(),
+                task_id: task.id.clone(),
+                cwd,
+                prompt,
+                model: default_model(task, snapshot),
+                read_only: task.workspace.read_only,
+                master: task.agent.role == "master",
+            },
+        );
+
+        let started = match adapter.start_run(task, context).await {
+            Ok(started) => started,
+            Err(error) => {
+                // Adapter 계약: 오류를 돌려준 Run은 시작하지 않았고 이벤트도 없습니다.
+                inner.board.remove(&context.run_id);
+                return Err(rejected(describe(&error)));
+            }
+        };
+        let run_id = context.run_id.clone();
+        let mut active = inner.active.lock().unwrap();
+        active.insert(
+            run_id.clone(),
+            ActiveRun {
+                adapter: adapter.clone(),
+                monitor: None,
+            },
+        );
+        let monitor = tokio::spawn(monitor(
+            self.inner.clone(),
+            adapter,
+            task.clone(),
+            context.workspace_id.clone(),
+            run_id.clone(),
+        ));
+        if let Some(run) = active.get_mut(&run_id) {
+            run.monitor = Some(monitor);
+        }
+        Ok((started, None))
+    }
+
+    async fn cancel(&self, run_id: &str) -> Result<bool, ExecutorError> {
+        let adapter = self
+            .inner
+            .active
+            .lock()
+            .unwrap()
+            .get(run_id)
+            .map(|run| run.adapter.clone());
+        let Some(adapter) = adapter else {
+            return Err(ExecutorError::UnknownRun {
+                run_id: run_id.into(),
+            });
+        };
+        adapter
+            .cancel_run(run_id)
+            .await
+            .map_err(|error| ExecutorError::Unknown {
+                message: describe(&error),
+            })
+    }
+
+    async fn probe(&self, _evidence: &ProcessEvidence) -> Option<bool> {
+        // 프로세스 증거를 남기지 않으므로 확인할 수 없습니다.
+        None
+    }
+}
+
+/// 감시 중 생긴 문제입니다. `limit`이면 실패, 아니면 결과 불명입니다.
+struct Fault {
+    limit: bool,
+    message: &'static str,
+}
+
+async fn monitor(
+    inner: Arc<Inner>,
+    adapter: Arc<dyn AgentAdapter>,
+    task: TaskSpec,
+    workspace_id: String,
+    run_id: String,
+) {
+    let mut events: Vec<ProviderEvent> = Vec::new();
+    let mut bytes = 0_usize;
+    let mut fault: Option<Fault> = None;
+    let mut stream = adapter.events(&run_id, 0).ready_chunks(64);
+    'collect: while let Some(chunk) = stream.next().await {
+        let mut batch = Vec::with_capacity(chunk.len());
+        for item in chunk {
+            let Ok(event) = item else {
+                fault = Some(Fault {
+                    limit: false,
+                    message: "provider event collection failed",
+                });
+                break;
+            };
+            let size = serde_json::to_vec(&event).map_or(usize::MAX, |v| v.len());
+            if event.run_id != run_id
+                || event.sequence != events.len() as u64 + 1
+                || event.schema_version != PROVIDER_EVENT_SCHEMA_VERSION
+            {
+                fault = Some(Fault {
+                    limit: false,
+                    message: "invalid provider event sequence",
+                });
+                break;
+            }
+            if size > MAX_EVENT_BYTES
+                || bytes.saturating_add(size) > MAX_RUN_EVENT_BYTES
+                || events.len() >= MAX_RUN_EVENTS
+            {
+                fault = Some(Fault {
+                    limit: true,
+                    message: "provider events exceeded the run limit",
+                });
+                break;
+            }
+            events.push(event.clone());
+            match check_run_events(&events) {
+                Ok(_) | Err(RunEventViolation::MissingTermination) => {}
+                Err(_) => {
+                    events.pop();
+                    fault = Some(Fault {
+                        limit: false,
+                        message: "invalid provider event sequence",
+                    });
+                    break;
+                }
+            }
+            bytes += size;
+            batch.push(event);
+        }
+        if !batch.is_empty() && !persist(&inner, &task, &batch) {
+            fault = Some(Fault {
+                limit: false,
+                message: "provider events could not be stored",
+            });
+        }
+        if fault.is_some() {
+            break 'collect;
+        }
+    }
+    drop(stream);
+    if fault.is_some() {
+        // 프로세스를 멈추고 실제 종료까지 기다립니다. 남은 이벤트는 검사하지 않으므로 저장하지 않습니다.
+        let _ = adapter.cancel_run(&run_id).await;
+        let mut rest = adapter.events(&run_id, events.len() as u64);
+        let _ = tokio::time::timeout(DRAIN_TIMEOUT, async {
+            while rest.next().await.is_some() {}
+        })
+        .await;
+    }
+
+    let mut outcome = run_outcome(&events);
+    if let Some(fault) = &fault {
+        outcome.status = if fault.limit {
+            RunStatus::Failed
+        } else {
+            RunStatus::Interrupted
+        };
+        outcome.failure = fault.limit.then_some(FailureKind::ResourceLimit);
+        outcome.message = Some(fault.message.into());
+    }
+    if outcome.status == RunStatus::Succeeded
+        && let Err(message) = collect_outputs(&inner, &task, &workspace_id, &run_id, &events).await
+    {
+        outcome.status = RunStatus::Failed;
+        outcome.failure = Some(FailureKind::Provider);
+        outcome.message = Some(message);
+    }
+    let native_session_id = events.iter().find_map(|e| e.native_session_id.clone());
+    let mut native_turn_ids: Vec<String> = Vec::new();
+    for turn in events.iter().filter_map(|e| e.native_turn_id.as_ref()) {
+        if !native_turn_ids.contains(turn) {
+            native_turn_ids.push(turn.clone());
+        }
+    }
+    let report = RunReport {
+        run_id: run_id.clone(),
+        status: outcome.status,
+        failure: outcome.failure,
+        message: outcome.message,
+        native_session_id,
+        native_turn_ids,
+    };
+    if let Some(scheduler) = inner.scheduler.get().and_then(Weak::upgrade) {
+        // 보고를 저장하지 못하면 Run은 대조 대상으로 남습니다(재시작 때 `recover`).
+        let _ = scheduler.on_run_finished(report.clone()).await;
+    }
+    inner.active.lock().unwrap().remove(&run_id);
+    inner.board.remove(&run_id);
+    let _ = inner.reports.send(report);
+}
+
+/// 이벤트와 사용량을 남깁니다. 실패하면 `false`입니다.
+fn persist(inner: &Inner, task: &TaskSpec, batch: &[ProviderEvent]) -> bool {
+    if inner.store.append_run_events(batch).is_err() {
+        return false;
+    }
+    let usage: Vec<StateWrite> = batch
+        .iter()
+        .filter_map(
+            |event| match ProviderEventPayload::parse(event.kind, &event.payload) {
+                Ok(ProviderEventPayload::Usage(usage)) => Some(StateWrite::Usage {
+                    record: usage_record(task, &task.agent.provider, event, usage),
+                }),
+                _ => None,
+            },
+        )
+        .collect();
+    usage.is_empty() || inner.store.apply(WriteBatch::new(usage)).is_ok()
+}
+
+/// 성공한 Run의 출력을 등록하고 결과 참조를 붙입니다. 계약을 채우지 못하면 이유를 돌려줍니다.
+async fn collect_outputs(
+    inner: &Arc<Inner>,
+    task: &TaskSpec,
+    workspace_id: &str,
+    run_id: &str,
+    events: &[ProviderEvent],
+) -> Result<(), String> {
+    let record = inner
+        .store
+        .workspace(workspace_id)
+        .map_err(|e| format!("workspace record could not be read: {e:?}"))?;
+    let root = record
+        .as_ref()
+        .and_then(|w| w.root_path.clone())
+        .map(PathBuf::from);
+    let mut extra: Vec<ArtifactVersionRef> = Vec::new();
+    let mut revision = None;
+    if let Some(w) = &record
+        && w.mode == WorkspaceMode::GitWorktree
+        && !w.read_only
+    {
+        let rev = inner
+            .workspace
+            .freeze(workspace_id, &format!("telos: {} run {run_id}", task.id))
+            .await
+            .map_err(|e| format!("workspace could not be frozen: {e:?}"))?;
+        let diff = inner
+            .workspace
+            .diff(workspace_id)
+            .await
+            .map_err(|e| format!("workspace diff failed: {e:?}"))?;
+        extra.push(diff.diff);
+        revision = Some(rev);
+    }
+
+    let mut reported = Vec::new();
+    if let Some(root) = &root {
+        for output in &task.outputs {
+            if let Some(path) = &output.relative_path
+                && root.join(path).is_file()
+            {
+                reported.push(ReportedOutput::WorkspaceFile {
+                    output_name: output.name.clone(),
+                    relative_path: path.clone(),
+                });
+            }
+        }
+    }
+    let replies: Vec<_> = task
+        .outputs
+        .iter()
+        .filter(|o| o.relative_path.is_none() && o.kind == ArtifactKind::Text)
+        .collect();
+    let text = assistant_text(events);
+    if let [reply] = replies.as_slice()
+        && !text.trim().is_empty()
+    {
+        reported.push(ReportedOutput::Inline {
+            output_name: reply.name.clone(),
+            content_type: reply
+                .content_type
+                .clone()
+                .unwrap_or_else(|| "text/plain".into()),
+            text,
+        });
+    }
+
+    let artifacts = inner.artifacts.clone();
+    let spec = task.clone();
+    let run = run_id.to_owned();
+    let versions = tokio::task::spawn_blocking(move || {
+        register_reported_outputs(
+            artifacts.as_ref(),
+            OutputOrigin {
+                task: &spec,
+                run_id: &run,
+                workspace_root: root.as_deref(),
+                source_revision: revision.as_deref(),
+            },
+            &reported,
+        )
+    })
+    .await
+    .map_err(|_| "output registration stopped".to_string())?
+    .map_err(|e| format!("outputs could not be registered: {e:?}"))?;
+    let counted: Vec<_> = versions
+        .iter()
+        .filter(|v| v.output_name != DIFF_OUTPUT_NAME && v.output_name != CAPSULE_OUTPUT_NAME)
+        .cloned()
+        .collect();
+    let issues = check_output_contract(&task.outputs, &counted);
+    if !issues.is_empty() {
+        return Err(format!("output contract not met: {issues:?}"));
+    }
+    let holder = ArtifactHolder::TaskResult {
+        task_id: task.id.clone(),
+        task_revision: task.revision,
+        run_id: run_id.to_owned(),
+    };
+    for target in versions
+        .iter()
+        .map(|v| ArtifactVersionRef {
+            artifact_id: v.artifact_id.clone(),
+            version_id: v.version_id.clone(),
+        })
+        .chain(extra)
+    {
+        inner
+            .artifacts
+            .add_reference(&target, holder.clone())
+            .map_err(|e| format!("result reference could not be added: {e:?}"))?;
+    }
+    Ok(())
+}

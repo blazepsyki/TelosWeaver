@@ -288,7 +288,20 @@ async fn session_strategy_is_checked_and_fallback_is_applied() {
         panic!("{admission:?}");
     };
     assert_eq!(h.run(&second).session_mode, SessionMode::Resume);
-    assert_eq!(h.executor.last_context().session, resume);
+    // Adapter에는 Native Session ID로 전달합니다 (REQ1-006).
+    let native = h
+        .store
+        .session(&session_id)
+        .unwrap()
+        .unwrap()
+        .native_session_id;
+    assert_eq!(
+        h.executor.last_context().session,
+        SessionRequest {
+            source_session_id: Some(native),
+            ..resume.clone()
+        }
+    );
     let locks = h.store.locks().unwrap();
     assert!(locks.iter().any(|lock| lock.resource
         == LockResource::Session {
