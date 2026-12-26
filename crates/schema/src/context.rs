@@ -5,7 +5,7 @@
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
-use crate::{ArtifactVersionRef, GitBaseline, SessionMode, UsagePayload};
+use crate::{ArtifactVersionRef, GitBaseline, ResolvedConfig, SessionMode, UsagePayload};
 
 /// 자료의 출처 종류입니다. 자료 본문의 지시를 사용자 권한이나 정책 변경으로 승격하지 않습니다 (§6.2).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -106,7 +106,7 @@ pub struct StrategyFallback {
     pub capability: Option<String>,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextSnapshot {
     pub snapshot_id: String,
@@ -124,6 +124,10 @@ pub struct ContextSnapshot {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub git: Option<GitBaseline>,
     pub contract: ContractDigests,
+    /// Run이 쓴 최종 설정 항목·계층·출처입니다. `contract.configDigest`와 같은 Digest여야 합니다(§13.1, REQ1-005).
+    /// 이전 기록을 읽을 때만 비어 있을 수 있습니다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resolved_config: Option<ResolvedConfig>,
     pub issues: Vec<InputIssue>,
     /// 알려진 가정과 미해결 질문
     pub assumptions: Vec<String>,

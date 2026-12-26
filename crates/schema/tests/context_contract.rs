@@ -45,6 +45,7 @@ fn snapshot(issues: Vec<InputIssue>) -> ContextSnapshot {
             budget_digest: "sha256:b".into(),
             validation_digest: "sha256:v".into(),
         },
+        resolved_config: None,
         issues,
         assumptions: vec![],
         capsule: Some(ArtifactVersionRef {
