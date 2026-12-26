@@ -48,6 +48,8 @@ use sha2::{Digest, Sha256};
 use crate::{ProviderEvent, RunStatus, SecretString, SessionRequest, TaskSpec};
 
 pub const API_PROTOCOL_VERSION: &str = "0.2";
+/// Phase 1 Local API 버전입니다(H0 D13). Phase 0(`0.2`)과 호환하지 않으며 Phase 1 Core Daemon이 씁니다 (REQ1-007).
+pub const PHASE1_API_PROTOCOL_VERSION: &str = "1.0";
 pub const MAX_FRAME_BYTES: usize = 1024 * 1024;
 
 /// OS에서 정규화한 프로젝트 루트 경로를 `projectKey` 계산용 문자열로 바꿉니다.

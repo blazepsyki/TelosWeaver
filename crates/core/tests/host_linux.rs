@@ -1,4 +1,5 @@
-//! Real Linux daemon and private Unix socket (Spec §3.3, §19.1, SAFE-03, REQ-019).
+//! Real Linux daemon and private Unix socket (Spec §3.3, §17, §19.1, SAFE-03, REQ-019).
+//! Phase 1: `serve` without `--policy` starts the Phase 1 core (Local API `1.0`, H0 D13).
 #![cfg(target_os = "linux")]
 
 use serde_json::{Value, json};
@@ -35,7 +36,7 @@ fn private(path: &Path, expected: u32) {
 }
 fn call(stream: &mut BufReader<UnixStream>, method: &str, params: Value) -> Value {
     let frame = encode_frame(&json!({
-        "protocolVersion":API_PROTOCOL_VERSION,"requestId":method,"method":method,"params":params
+        "protocolVersion":PHASE1_API_PROTOCOL_VERSION,"requestId":method,"method":method,"params":params
     }))
     .unwrap();
     stream.get_mut().write_all(frame.as_bytes()).unwrap();
@@ -47,8 +48,8 @@ fn call(stream: &mut BufReader<UnixStream>, method: &str, params: Value) -> Valu
 }
 
 #[test]
-#[ignore = "requires Linux XDG_RUNTIME_DIR; starts a real no-policy daemon, no model calls"]
-fn real_daemon_xdg_permissions_auth_health_deny_runs_and_cleanup() {
+#[ignore = "requires Linux XDG_RUNTIME_DIR; starts a real Phase 1 daemon, no model calls"]
+fn real_daemon_xdg_permissions_auth_health_phase1_methods_and_cleanup() {
     let root =
         std::env::temp_dir().join(telos_core::execution::new_id("telos-host-linux").unwrap());
     let project = root.join("project");
@@ -67,13 +68,16 @@ fn real_daemon_xdg_permissions_auth_health_deny_runs_and_cleanup() {
             .args(["--project-id", PROJECT_ID, "--host-id", "psyki-nas"])
             // Scope state isolation to this child; retain the real host runtime directory.
             .env("XDG_STATE_HOME", root.join("state"))
+            .env("XDG_CONFIG_HOME", root.join("config"))
             .stdout(Stdio::null())
             .stderr(Stdio::inherit())
             .spawn()
             .unwrap(),
     );
     println!("daemonPid={}", daemon.0.id());
-    let deadline = Instant::now() + Duration::from_secs(10);
+    // Phase 1 startup discovers and version-probes the three provider CLIs (§7.5) before listening.
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(60);
     let stream = loop {
         assert!(
             daemon.0.try_wait().unwrap().is_none(),
@@ -82,6 +86,7 @@ fn real_daemon_xdg_permissions_auth_health_deny_runs_and_cleanup() {
         if token_path.is_file()
             && let Ok(stream) = UnixStream::connect(&socket)
         {
+            println!("readyAfterMs={}", started.elapsed().as_millis());
             break stream;
         }
         assert!(Instant::now() < deadline, "daemon readiness timeout");
@@ -121,38 +126,43 @@ fn real_daemon_xdg_permissions_auth_health_deny_runs_and_cleanup() {
     );
     assert_eq!(hello["result"]["hostId"], "psyki-nas");
     assert_eq!(hello["result"]["projectId"], PROJECT_ID);
+    assert_eq!(hello["result"]["scope"]["kind"], "client");
     let health = call(&mut stream, "core.health", json!({}));
-    assert_eq!(health["result"]["status"], "degraded");
     let components = health["result"]["components"].as_array().unwrap();
-    for name in ["execution", "scheduler", "persistence", "rn"] {
-        assert!(
-            components.iter().any(|c| c["name"] == name),
-            "missing {name}"
+    for name in ["persistence", "scheduler", "task-mcp"] {
+        let component = components.iter().find(|c| c["name"] == name);
+        assert_eq!(
+            component.map(|c| &c["status"]),
+            Some(&json!("ok")),
+            "{name}"
         );
     }
-    let rn = components.iter().find(|c| c["name"] == "rn").unwrap();
-    assert_eq!(rn["status"], "degraded");
-    assert_eq!(
-        rn["detail"],
-        "not configured (the operator policy has no rn section)"
-    );
+    // Phase 1 runs through plans and tasks; direct `runs.start` is Phase 0 only.
     let mut task = task_spec();
     task.workspace.host_id = "psyki-nas".into();
     let session = run_context(&task).session;
-    let denied = call(
+    let direct = call(
         &mut stream,
         "runs.start",
         json!(RunsStartParams {
             task,
             session,
-            idempotency_key: "host-linux-deny".into()
+            idempotency_key: "host-linux-direct".into()
         }),
     );
-    assert_eq!(denied["error"]["code"], "unavailable");
-    assert_eq!(
-        denied["error"]["message"],
-        "trusted run policy is not configured"
+    assert_eq!(direct["error"]["code"], "unsupported_method");
+    let missing = call(
+        &mut stream,
+        "plans.inspect",
+        json!({"planId": "plan-missing"}),
     );
+    assert_eq!(missing["error"]["code"], "not_found");
+    let tool = call(
+        &mut stream,
+        "tasks.tool",
+        json!({"tool": "list_tasks", "input": {}}),
+    );
+    assert_eq!(tool["error"]["code"], "forbidden");
     assert_eq!(
         unsafe { libc::kill(daemon.0.id() as i32, libc::SIGTERM) },
         0

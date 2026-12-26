@@ -152,6 +152,7 @@ impl Live {
             discoveries: discoveries.clone(),
             board,
             settings: None,
+            task_mcp: None,
         })
         .await
         .unwrap();

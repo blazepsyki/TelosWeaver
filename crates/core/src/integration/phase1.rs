@@ -21,6 +21,7 @@ use crate::{
         AdapterCatalog, BoardAgyLauncher, BoardClaudeLauncher, BoardCodexLauncher, HostConfig,
         HostDeps, HostExecutor, LaunchBoard, LaunchDefaults,
     },
+    mcp::{AgentDirectory, CoreTaskMcp, CoreTaskMcpConfig},
     persistence::{SqliteStore, Store, core_db_path},
     policy::ConfigPolicy,
     scheduler::{
@@ -47,6 +48,8 @@ pub struct Phase1Options {
     pub board: Arc<LaunchBoard>,
     /// 시험용: 설정 서비스를 바꿉니다.
     pub settings: Option<Arc<dyn ConfigService>>,
+    /// Task MCP 자격 발급 설정. 없으면 Run에 Task MCP를 주입하지 않습니다 (§9.2).
+    pub task_mcp: Option<CoreTaskMcpConfig>,
 }
 
 pub struct Phase1Core {
@@ -59,6 +62,8 @@ pub struct Phase1Core {
     pub host: HostExecutor,
     pub scheduler: Arc<TaskScheduler>,
     pub board: Arc<LaunchBoard>,
+    pub catalog: Arc<AdapterCatalog>,
+    pub task_mcp: Option<Arc<CoreTaskMcp>>,
 }
 
 impl Phase1Core {
@@ -98,7 +103,7 @@ impl Phase1Core {
             store.clone(),
             artifacts.clone(),
             settings.clone(),
-            catalog,
+            catalog.clone(),
         ));
         let policy = Arc::new(ConfigPolicy::new(
             settings.clone(),
@@ -106,6 +111,14 @@ impl Phase1Core {
             options.project_root.clone(),
             options.host_id.clone(),
         ));
+        let task_mcp = options.task_mcp.map(|config| {
+            Arc::new(CoreTaskMcp::new(
+                config,
+                store.clone() as Arc<dyn Store>,
+                artifacts.clone() as Arc<dyn ArtifactStore>,
+                catalog.clone() as Arc<dyn AgentDirectory>,
+            ))
+        });
         let host = HostExecutor::new(HostDeps {
             store: store.clone(),
             artifacts: artifacts.clone(),
@@ -125,10 +138,15 @@ impl Phase1Core {
             context: context.clone(),
             workspace: workspace.clone() as Arc<dyn WorkspaceManager>,
             policy: policy.clone() as Arc<dyn SchedulerPolicy>,
-            task_mcp: None,
+            task_mcp: task_mcp
+                .clone()
+                .map(|m| m as Arc<dyn crate::mcp::TaskMcpService>),
             clock: None,
         }));
         host.attach(&(scheduler.clone() as Arc<dyn Scheduler>));
+        if let Some(mcp) = &task_mcp {
+            mcp.attach(&(scheduler.clone() as Arc<dyn Scheduler>));
+        }
         Ok(Self {
             store,
             artifacts,
@@ -139,6 +157,8 @@ impl Phase1Core {
             host,
             scheduler,
             board: options.board,
+            catalog,
+            task_mcp,
         })
     }
 

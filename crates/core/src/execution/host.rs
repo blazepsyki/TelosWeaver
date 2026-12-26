@@ -610,10 +610,25 @@ async fn collect_outputs(
         });
     }
 
+    // Task MCP `report_task_result`로 이 Run이 이미 보고한 출력은 다시 모으지 않고 그대로 씁니다 (§9.2).
+    let prior: Vec<_> = inner
+        .store
+        .task_artifacts(&task.id)
+        .map_err(|e| format!("reported outputs could not be read: {e:?}"))?
+        .into_iter()
+        .filter(|v| v.run_id == run_id && v.task_revision == task.revision)
+        .collect();
+    reported.retain(|r| {
+        let name = match r {
+            ReportedOutput::WorkspaceFile { output_name, .. }
+            | ReportedOutput::Inline { output_name, .. } => output_name,
+        };
+        !prior.iter().any(|v| &v.output_name == name)
+    });
     let artifacts = inner.artifacts.clone();
     let spec = task.clone();
     let run = run_id.to_owned();
-    let versions = tokio::task::spawn_blocking(move || {
+    let mut versions = tokio::task::spawn_blocking(move || {
         register_reported_outputs(
             artifacts.as_ref(),
             OutputOrigin {
@@ -628,9 +643,14 @@ async fn collect_outputs(
     .await
     .map_err(|_| "output registration stopped".to_string())?
     .map_err(|e| format!("outputs could not be registered: {e:?}"))?;
+    versions.extend(prior);
     let counted: Vec<_> = versions
         .iter()
-        .filter(|v| v.output_name != DIFF_OUTPUT_NAME && v.output_name != CAPSULE_OUTPUT_NAME)
+        .filter(|v| {
+            v.output_name != DIFF_OUTPUT_NAME
+                && v.output_name != CAPSULE_OUTPUT_NAME
+                && v.output_name != crate::mcp::REPORT_OUTPUT_NAME
+        })
         .cloned()
         .collect();
     let issues = check_output_contract(&task.outputs, &counted);
