@@ -312,6 +312,9 @@ pub struct Message {
     /// A person's signed answer to the request this replies to (`ask_user` with `about`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval: Option<Box<crate::team::Signed<Approval>>>,
+    /// Local RPC envelope references only (§10, §12.2 COMM-10). Never file attachments.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifacts: Vec<telos_schema::ArtifactVersionRef>,
     /// Small text files that came with it. An engine from before files drops this field, so a sender only puts it on
     /// a message for a machine whose presence says it takes files.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]

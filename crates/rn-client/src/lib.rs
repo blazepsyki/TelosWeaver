@@ -437,6 +437,13 @@ impl RnClient {
                 details: None,
             })
         };
+        // §10, §12.2 COMM-10: the fork also checks both IDs and duplicate pairs.
+        if params.artifacts.len() > telos_schema::api::MAX_RN_ARTIFACT_REFS {
+            return Err(reject(
+                RnErrorCode::InvalidParams,
+                "Artifact 참조는 16개까지 허용합니다.",
+            ));
+        }
         if !(1..=604_800).contains(&params.ttl_secs)
             || params.text.trim().is_empty()
             || params.text.len() > 64 * 1024
@@ -479,7 +486,7 @@ impl RnClient {
             expires_at,
             body_type: MessageBodyType::Text,
             body: json!(params.text),
-            artifacts: vec![],
+            artifacts: params.artifacts.clone(),
         };
         self.health().await?;
         let receipt = self.send(&envelope).await?;

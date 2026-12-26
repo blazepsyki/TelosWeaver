@@ -745,6 +745,7 @@ mod tests {
             notify: false,
             sent_at: 0,
             approval: None,
+            artifacts: Vec::new(),
             files: Vec::new(),
         };
         let out = render::for_human(&[held]);

@@ -159,3 +159,43 @@ DEC-07은 §5의 소스·바이너리 대조도 반복해 주십시오. 별도 �
 
 Linux DEC-07 프로세스·네트워크 관찰(6절 마지막 문단)은 실행하지 않았습니다.
 
+## 8. COMM-10 P0 후속 작업 — Artifact Version 참조
+
+2026-12-27에 `ph1/comm10`의 계약 기준 `de0db08`에서 작업했습니다. 담당은 PH1-RN이며 커밋은 통합 담당에게 맡겼습니다. §3의 Artifact 참조 거부는 이 변경 전의 결과입니다.
+
+### 수정 파일과 동작
+
+| 파일 | 변경 내용 |
+|---|---|
+| `crates/rn-client/src/lib.rs`, `crates/rn-client/tests/client.rs` | `rn_send`가 16개를 넘는 요청을 RPC 전에 거부하고 참조 목록을 순서대로 Envelope에 담습니다. Mock과 실제 Fork 시험을 보강했습니다. |
+| `rn-fork/src/daemon/envelope.rs` | `messages.send`가 각 `artifactId`와 `versionId`에 기존 `check_id`를 적용합니다. 16개 초과, 잘못된 ID, 동일한 ID 쌍의 중복은 `InvalidParams`입니다. 같은 Artifact의 다른 Version은 허용합니다. 전체 Envelope의 기존 Digest에 참조 목록도 포함되므로 같은 키에서 Version만 바꿔도 `IdempotencyConflict`입니다. |
+| `rn-fork/src/proto.rs`, `rn-fork/src/store.rs` | 로컬 메시지에 `Vec<ArtifactVersionRef>`를 추가했습니다. 메시지·Receipt와 함께 저장하던 `envelopes.envelope`에서 참조를 읽습니다. 단건·미확인·보류 조회에 같은 규칙을 적용했습니다. Envelope 행이나 필드가 없으면 빈 목록입니다. DB Schema 2를 유지하며 열 추가와 신규 Migration은 없습니다. |
+| `rn-fork/src/daemon/rpc.rs`, `rn-fork/src/render.rs` | 해당 메시지의 참조를 `InboundMessage.artifacts`에 담고 `listen`과 `held`에 `artifact <artifactId>@<versionId>` 형식으로 표시합니다. 본문과 첨부 파일은 그대로 유지합니다. |
+| `rn-fork/src/daemon/mail.rs`, `rn-fork/src/daemon/ask.rs`, `rn-fork/src/daemon/sessions.rs`, `rn-fork/src/main.rs` | 기존 메시지 생성부와 시험에서 빈 목록을 초기화합니다. 원격 Peer가 주장하는 로컬 참조는 제거하고 이를 시험했습니다. |
+| `rn-fork/TELOSWEAVER.md`, `docs/phase-1/evidence/PH1-RN/README.md` | 패치 목록 33번과 이 절을 추가했습니다. |
+
+### Windows 시험
+
+실행일은 2026-12-27이고 Host는 Windows `Psyki-HOME`입니다. rustc·cargo 1.100.0과 로컬에서 빌드한 `telos-rn` 0.12.11을 사용했습니다. §4와 같이 임시 HOME·설정·TMP를 루트 `target/` 아래에 격리했습니다. 실제 RN 시험의 `TELOS_RN_EXECUTABLE`은 이 작업 트리의 `rn-fork/target/debug/telos-rn.exe` 절대 경로입니다.
+
+| 위치 | 명령 | 종류 | 결과 | 종료 코드 |
+|---|---|---|---|---|
+| 루트 | `cargo test --workspace --offline` | 전체 회귀 | 449개 통과, 71개 기본 제외 | 0 |
+| `rn-fork` | `cargo build --offline --locked` | 독립 빌드 | 통과 | 0 |
+| `rn-fork` | `cargo test --offline` | 단위·통합 | 211개 통과, 제외 없음 | 0 |
+| 루트·`rn-fork` 각각 | `cargo clippy --workspace --all-targets --offline -- -D warnings` | 정적 검사 | 두 곳 모두 통과 | 각각 0 |
+| 루트·`rn-fork` 각각 | `cargo fmt --all --check` | 포맷 검사 | 두 곳 모두 통과 | 각각 0 |
+| 루트 | `cargo test -p telos-rn-client --offline --test client -- --include-ignored` | Mock·실제 Fork | 11개 통과 | 0 |
+| 루트 | `cargo test -p telos-core --offline --test phase1_api rn_ -- --include-ignored` | 기존 API 회귀·실제 Fork | 2개 통과. 참조 생략 요청과 RN 미연결 동작을 확인했습니다. | 0 |
+
+- `artifact_versions_are_bounded_preserved_and_part_of_the_digest`에서 기존 거부 사례 `e-7`을 유효한 참조 16개 수용으로 바꿨습니다. 17개, 중복, 빈 ID, 길이 초과와 허용하지 않는 문자를 거부했고 거부 뒤 Receipt가 없었습니다.
+- `artifact_references_survive_reopen_and_legacy_messages_have_none`에서 DB를 닫고 다시 열어 Version과 보류 출력을 확인했습니다. 이전 형식과 빈 목록, 일반 메시지를 읽었고 기존 Schema 0 이관 시험에서도 빈 목록을 확인했습니다.
+- `core_mailbox_events_keep_the_envelopes_artifact_versions`는 Fork 시험용 Core 메일함으로 보낸 Envelope의 참조가 구독 이벤트에 들어오는지 확인했습니다. 일반 답장에는 참조가 없습니다.
+- `controlled_send_replay_expiry_and_disconnect`에서 실제 CLI 메일함이 같은 키 재시도 뒤 `artifact review-report@v1`을 한 번만 표시했습니다. Version만 바꾼 요청은 충돌했고, 다시 읽거나 TTL이 만료되거나 RN 재시작 후 재요청해도 참조가 다시 표시되지 않았습니다.
+
+### 남은 제한과 통합 확인
+
+Fork는 참조의 형식만 확인합니다. Artifact 내용과 존재 여부를 조회하지 않습니다. 통합 담당은 Core에서 같은 프로젝트에 해당 Version이 있는지 확인하고 `Phase1Api::rn_send`의 `rn.send.admitted`와 `rn.send` 양쪽 요청 Digest에 참조 목록을 반영해 주십시오. 기준 커밋의 Digest는 Endpoint·본문·TTL만 포함해 참조가 달라도 기존 응답을 반환할 수 있습니다. 빈 목록은 기존 Digest와 호환되는지, 존재하지 않는 Version을 전송 전에 거부하는지, 같은 키에서 Version만 바꾸면 충돌하는지 확인해 주십시오.
+
+이번 변경의 Linux 실행, Core의 참조 포함 전송, 실제 Attached Session 전달은 미검증입니다. Linux에서는 §6의 격리 환경에서 위 시험을 실행해 주십시오. 이번 작업에서는 `taskkill`을 사용하는 Phase 0 강제 종료 시험을 실행하지 않았습니다.
+

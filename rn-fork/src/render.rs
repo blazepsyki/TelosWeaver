@@ -289,6 +289,7 @@ pub fn for_agent(msgs: &[Message], cli: bool) -> String {
         out.push_str(&defang(&util::printable(m.body.trim())));
         out.push_str("\n</reason-message>\n");
         // After the frame, which the body can't close: a list inside it would be the sender's words.
+        artifacts(&mut out, m);
         out.push_str(&files(m));
     }
     let Some(last) = msgs.last() else { return out };
@@ -307,6 +308,13 @@ pub fn for_agent(msgs: &[Message], cli: bool) -> String {
     };
     let _ = write!(out, "{who} {reply}");
     out
+}
+
+// §10, §12.2 COMM-10: only the identifiers checked by send_envelope, never contents or paths.
+fn artifacts(out: &mut String, m: &Message) {
+    for reference in &m.artifacts {
+        let _ = writeln!(out, "artifact {}@{}", reference.artifact_id, reference.version_id);
+    }
 }
 
 /// The files that came with a message, by where they are saved: text the teammate sent, for reading, never running.
@@ -403,6 +411,7 @@ pub fn for_human(msgs: &[Message]) -> String {
         let meta = if meta.is_empty() { String::new() } else { format!(" ({})", meta.join(", ")) };
         let _ = writeln!(out, "── {}{meta} · {} ago · {}", m.from, util::ago(m.sent_at, now), m.id);
         let _ = writeln!(out, "{}\n", util::printable(m.body.trim()));
+        artifacts(&mut out, m);
         for f in &m.files {
             let at = f.path.as_deref().map_or_else(|| format!("{} (saved once approved)", f.name), str::to_string);
             let _ = writeln!(out, "  file: {}", util::printable(&at));
@@ -592,6 +601,7 @@ mod tests {
             notify: false,
             sent_at: 0,
             approval: None,
+            artifacts: Vec::new(),
             files: Vec::new(),
         };
         let out = for_agent(&[m], false);
@@ -614,6 +624,7 @@ mod tests {
             notify: false,
             sent_at: 0,
             approval: None,
+            artifacts: Vec::new(),
             files: Vec::new(),
         };
         let out = for_agent(&[m], true);
@@ -640,6 +651,7 @@ mod tests {
             notify: false,
             sent_at: 0,
             approval: None,
+            artifacts: Vec::new(),
             files: vec![
                 file("schema.json", Some("/home/alex/.telos-rn/inbox/01F/schema.json")),
                 file("run.log", Some("/home/alex/.telos-rn/inbox/01F/run.log")),

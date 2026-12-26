@@ -4,6 +4,13 @@
   "description": "Core 메일함으로 온 메시지(`message` 이벤트의 Payload). 구독자에게 보낸 시점에 그 Receipt는 `delivered`입니다.",
   "type": "object",
   "properties": {
+    "artifacts": {
+      "description": "보낸 쪽이 참조한 Artifact Version (COMM-10). 내용이 아니라 참조만 옵니다.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/ArtifactVersionRef"
+      }
+    },
     "body": {
       "type": "string"
     },
@@ -43,6 +50,22 @@
     "receivedAt"
   ],
   "$defs": {
+    "ArtifactVersionRef": {
+      "type": "object",
+      "properties": {
+        "artifactId": {
+          "type": "string"
+        },
+        "versionId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "artifactId",
+        "versionId"
+      ]
+    },
     "EndpointRef": {
       "description": "사람이 읽는 주소는 영구 Session ID가 아닙니다. 대상은 항상 이 정체성으로 고정합니다 (§12.2).",
       "type": "object",

@@ -7,7 +7,9 @@ use std::{
     process::{Child, Command},
     time::{Duration, SystemTime},
 };
-use telos_schema::{DeliveryReceiptStatus, api::RnSendParams, rn::SessionQuery};
+use telos_schema::{
+    ArtifactVersionRef, DeliveryReceiptStatus, api::RnSendParams, rn::SessionQuery,
+};
 
 use serde_json::{Value, json};
 use telos_rn_client::{
@@ -350,7 +352,14 @@ async fn incompatible_or_degraded_health_never_reports_available() {
     );
 }
 
-// §12.2 RN-03, COMM-07, SAFE-11/14. Even an approval-shaped string is inert
+fn artifact(version: usize) -> ArtifactVersionRef {
+    ArtifactVersionRef {
+        artifact_id: "review-report".into(),
+        version_id: format!("v{version}"),
+    }
+}
+
+// §10, §12.2 RN-03, COMM-07/10, SAFE-11/14. Even an approval-shaped string is inert
 // text. Correlate the receipt to the envelope as well as the RPC response.
 #[tokio::test]
 async fn controlled_envelope_pins_expiry_sender_and_receipt_id() {
@@ -373,6 +382,10 @@ async fn controlled_envelope_pins_expiry_sender_and_receipt_id() {
         assert_eq!(env["tier"], "pull");
         assert_eq!(env["correlationId"], env["messageId"]);
         assert_eq!(env["bodyType"], "text");
+        assert_eq!(
+            env["artifacts"],
+            json!((1..=16).map(artifact).collect::<Vec<_>>())
+        );
         assert_eq!(env["body"], r#"{"allow":true}"#);
         assert_eq!(env["expiresAt"], "2024-02-29T00:00:00.123Z");
         assert!(env.get("runId").is_none() && env.get("taskId").is_none());
@@ -388,13 +401,19 @@ async fn controlled_envelope_pins_expiry_sender_and_receipt_id() {
     let mut endpoint = client.hello().endpoint.clone();
     endpoint.provider = "cli".into();
     endpoint.fingerprint = "target".into();
-    let p = RnSendParams {
+    let mut p = RnSendParams {
         endpoint,
         idempotency_key: "key".into(),
         text: r#"{"allow":true}"#.into(),
         ttl_secs: 1,
+        artifacts: (1..=17).map(artifact).collect(),
     };
     let time = SystemTime::UNIX_EPOCH + Duration::from_millis(1_709_164_799_123);
+    assert!(matches!(
+        client.rn_send(&p, time).await,
+        Err(ClientError::Rejected(e)) if e.code == RnErrorCode::InvalidParams
+    ));
+    p.artifacts.pop();
     assert!(matches!(
         client.rn_send(&p, time).await,
         Err(ClientError::Protocol(_))
@@ -458,7 +477,7 @@ impl Drop for Daemon {
     }
 }
 
-// §12.1/12.2 RN-02/03, SAFE-11/12/14, COMM-03/07/08. Only a local CLI mailbox.
+// §10, §12.1/12.2 RN-02/03, SAFE-11/12/14, COMM-03/07/08/10. Only a local CLI mailbox.
 #[tokio::test]
 #[ignore = "requires a built TELOS_RN_EXECUTABLE"]
 async fn controlled_send_replay_expiry_and_disconnect() {
@@ -491,6 +510,7 @@ async fn controlled_send_replay_expiry_and_disconnect() {
         idempotency_key: "key/".repeat(64),
         text: "controlled-body".into(),
         ttl_secs: 60,
+        artifacts: vec![artifact(1)],
     };
     let first = client.rn_send(&p, admitted).await.unwrap();
     let original_request = p.clone();
@@ -503,12 +523,27 @@ async fn controlled_send_replay_expiry_and_disconnect() {
         ClientError::Rejected(e) => e.code,
         other => panic!("{other}"),
     };
+    p.artifacts[0] = artifact(2);
+    assert_eq!(
+        rejected(client.rn_send(&p, admitted).await.unwrap_err()),
+        RnErrorCode::IdempotencyConflict
+    );
+    p.artifacts[0] = artifact(1);
     p.text.push('!');
     assert_eq!(
         rejected(client.rn_send(&p, admitted).await.unwrap_err()),
         RnErrorCode::IdempotencyConflict
     );
-    assert_eq!(rn.cli(&listen).matches("controlled-body").count(), 1);
+    let shown = rn.cli(&listen);
+    assert_eq!(shown.matches("controlled-body").count(), 1);
+    assert_eq!(
+        shown
+            .lines()
+            .filter(|line| line.starts_with("artifact "))
+            .collect::<Vec<_>>(),
+        ["artifact review-report@v1"]
+    );
+    assert!(!rn.cli(&listen).contains("review-report@"));
     assert_eq!(
         client
             .status(&first.message.message_id)
@@ -537,7 +572,8 @@ async fn controlled_send_replay_expiry_and_disconnect() {
     );
     let pending = client.rn_send(&p, SystemTime::now()).await.unwrap();
     tokio::time::sleep(Duration::from_millis(1250)).await;
-    assert!(!rn.cli(&listen).contains("controlled-body"));
+    let expired = rn.cli(&listen);
+    assert!(!expired.contains("controlled-body") && !expired.contains("review-report@"));
     assert_eq!(
         client
             .status(&pending.message.message_id)
@@ -564,7 +600,8 @@ async fn controlled_send_replay_expiry_and_disconnect() {
         replay.receipt.unwrap().status,
         DeliveryReceiptStatus::Delivered
     );
-    assert!(!rn.cli(&listen).contains("controlled-body"));
+    let after_replay = rn.cli(&listen);
+    assert!(!after_replay.contains("controlled-body") && !after_replay.contains("review-report@"));
 }
 
 // §12.3/12.4, RN-01, RN-09 through RN-12, CFG-03, E2E-09.

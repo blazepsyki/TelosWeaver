@@ -18,7 +18,7 @@ use crate::{
 };
 use anyhow::Result;
 use serde_json::Value;
-use std::sync::Arc;
+use std::{collections::HashSet, sync::Arc};
 use telos_schema::{
     DeliveryTier,
     rn::{DeliveryReceipt, EndpointRef, MessageBodyType, MessageEnvelope, RnErrorCode as Code},
@@ -77,8 +77,18 @@ impl Daemon {
         if expires_at > now.saturating_add(telos::MAX_TTL_MS) {
             return Err(RnRefusal::error(Code::InvalidParams, "expiresAt is more than 7 days away"));
         }
-        if !env.artifacts.is_empty() {
-            return Err(RnRefusal::error(Code::Refused, "artifact references are not supported yet"));
+        // §10, §12.2 COMM-10: Core checks existence. Keep the ordered references
+        // in the envelope for both the idempotency digest and durable storage.
+        if env.artifacts.len() > 16 {
+            return Err(RnRefusal::error(Code::InvalidParams, "Artifact 참조는 16개까지 허용합니다."));
+        }
+        let mut seen = HashSet::new();
+        for reference in &env.artifacts {
+            check_id("artifactId", &reference.artifact_id)?;
+            check_id("versionId", &reference.version_id)?;
+            if !seen.insert(reference) {
+                return Err(RnRefusal::error(Code::InvalidParams, "같은 Artifact Version을 중복 참조했습니다."));
+            }
         }
         let body = match (env.body_type, &env.body) {
             (MessageBodyType::Text, Value::String(s)) => s.trim().to_string(),
@@ -157,6 +167,7 @@ impl Daemon {
             notify: false,
             sent_at: now,
             approval: None,
+            artifacts: env.artifacts.clone(),
             files: Vec::new(),
         };
         let kept = Enveloped {
@@ -247,6 +258,7 @@ mod tests {
     use super::*;
     use crate::{git::GitInfo, proto::SessionReg, proto::Tier};
     use serde_json::json;
+    use telos_schema::ArtifactVersionRef;
 
     fn daemon() -> Arc<Daemon> {
         Arc::new(super::super::test_daemon(crate::config::Config::default()))
@@ -360,6 +372,41 @@ mod tests {
         }
     }
 
+    // §10, §12.2 COMM-10: versions of the same artifact are distinct.
+    #[tokio::test]
+    async fn artifact_versions_are_bounded_preserved_and_part_of_the_digest() {
+        let d = daemon();
+        let (key, to) = mailbox(&d, "review");
+        let reference = |version: &str| ArtifactVersionRef { artifact_id: "report".into(), version_id: version.into() };
+        let mut request = envelope("e-7", &to, "review");
+        request.artifacts = (1..=16).map(|n| reference(&format!("v{n}"))).collect();
+        let mut too_many = request.clone();
+        too_many.artifacts.push(reference("v17"));
+        assert_eq!(code(d.send_envelope(too_many).unwrap_err()), Code::InvalidParams);
+        for invalid in [
+            vec![reference("v1"), reference("v1")],
+            vec![reference("")],
+            vec![reference(&"v".repeat(129))],
+            vec![ArtifactVersionRef { artifact_id: "bad/id".into(), ..reference("v1") }],
+        ] {
+            let bad = MessageEnvelope { artifacts: invalid, ..request.clone() };
+            assert_eq!(code(d.send_envelope(bad).unwrap_err()), Code::InvalidParams);
+        }
+        assert!(d.receipt("e-7").is_err());
+        let receipt = d.send_envelope(request.clone()).unwrap();
+        assert_eq!(receipt.status, Status::Queued);
+        assert_eq!(d.send_envelope(request.clone()).unwrap(), receipt);
+        let mut changed = request.clone();
+        changed.artifacts[0] = reference("v17");
+        assert_eq!(code(d.send_envelope(changed).unwrap_err()), Code::IdempotencyConflict);
+        let inbox = d.inbox(key, 0, false).await.unwrap();
+        assert_eq!(inbox.messages.len(), 1);
+        assert_eq!(inbox.messages[0].artifacts, request.artifacts);
+        assert_eq!(inbox.messages[0].body, "review");
+        assert!(inbox.messages[0].files.is_empty());
+        assert_eq!(inbox.text.lines().filter(|line| line.starts_with("artifact ")).count(), 16);
+    }
+
     #[tokio::test]
     async fn an_envelope_for_an_endpoint_that_isnt_a_session_here_is_refused_and_nothing_is_kept() {
         let d = daemon();
@@ -388,16 +435,6 @@ mod tests {
             (MessageEnvelope { message_id: "has space".into(), ..envelope("e-4", &to, "hi") }, Code::InvalidParams),
             (envelope("e-5", &to, "  "), Code::InvalidParams),
             (MessageEnvelope { body: json!({"not": "text"}), ..envelope("e-6", &to, "hi") }, Code::InvalidParams),
-            (
-                MessageEnvelope {
-                    artifacts: vec![telos_schema::ArtifactVersionRef {
-                        artifact_id: "a".into(),
-                        version_id: "1".into(),
-                    }],
-                    ..envelope("e-7", &to, "hi")
-                },
-                Code::Refused,
-            ),
         ];
         for (e, want) in bad {
             let id = e.message_id.clone();

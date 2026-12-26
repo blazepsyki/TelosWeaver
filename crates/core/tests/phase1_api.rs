@@ -661,6 +661,72 @@ async fn rn_methods_report_unavailable_without_a_connected_rn() {
     a.server.shutdown().await.unwrap();
 }
 
+/// 메시지는 이 프로젝트에 있는 Artifact Version의 참조만 싣습니다 (COMM-10). RN 연결 전에 확인합니다.
+#[tokio::test(flavor = "multi_thread")]
+async fn rn_send_checks_artifact_references_before_reaching_rn() {
+    use telos_core::artifact::{ArtifactStore, NewArtifact};
+    let a = api("rn-artifacts").await;
+    let version = a
+        .core
+        .artifacts
+        .put_bytes(
+            NewArtifact {
+                artifact_id: None,
+                task_id: "task-ref".into(),
+                task_revision: 1,
+                run_id: "run-ref".into(),
+                output_name: "report".into(),
+                kind: ArtifactKind::Text,
+                content_type: "text/plain".into(),
+                source_revision: None,
+            },
+            b"large result kept out of the message",
+        )
+        .unwrap();
+    let known = json!({"artifactId": version.artifact_id, "versionId": version.version_id});
+    let mut client = Client::connect(a.server.endpoint()).await;
+    client.hello(&a.token).await;
+    let endpoint =
+        json!({"hostId": HOST, "provider": "cli", "nativeSessionId": "review", "fingerprint": "x"});
+    let send = |key: &str, artifacts: Value| json!({"idempotencyKey": key, "endpoint": endpoint, "text": "see the report", "ttlSecs": 60, "artifacts": artifacts});
+    let code = |v: Value| v["error"]["code"].as_str().unwrap_or("none").to_owned();
+    // 없는 Version, 중복, 상한 초과는 RN에 닿기 전에 거부합니다.
+    let missing =
+        json!({"artifactId": version.artifact_id, "versionId": "artifact-version-missing"});
+    assert_eq!(
+        code(client.call("rn.send", send("a1", json!([missing]))).await),
+        "not_found"
+    );
+    assert_eq!(
+        code(
+            client
+                .call("rn.send", send("a2", json!([known, known])))
+                .await
+        ),
+        "invalid_request"
+    );
+    let many: Vec<Value> = (0..17)
+        .map(|i| json!({"artifactId": format!("artifact-{i}"), "versionId": "v"}))
+        .collect();
+    assert_eq!(
+        code(client.call("rn.send", send("a3", json!(many))).await),
+        "invalid_request"
+    );
+    // 있는 참조는 통과하고, RN이 없으니 그다음 단계에서 unavailable입니다.
+    assert_eq!(
+        code(client.call("rn.send", send("a4", json!([known]))).await),
+        "unavailable"
+    );
+    // 내용 자체를 본문 대신 넣을 수는 없습니다(알 수 없는 필드).
+    let mut inline = send("a5", json!([]));
+    inline["artifactContent"] = json!("raw");
+    assert_eq!(
+        code(client.call("rn.send", inline).await),
+        "invalid_request"
+    );
+    a.server.shutdown().await.unwrap();
+}
+
 /// 실제 `telos-rn`으로 `rn.status`·`rn.send` (§12.1·§12.2, RN-02·03, COMM-01·03·07, SAFE-11·14).
 /// 실행: `TELOS_RN_EXECUTABLE=<rn-fork/target/debug/telos-rn(.exe)> cargo test -p telos-core --test phase1_api rn_send -- --ignored`
 #[tokio::test(flavor = "multi_thread")]
@@ -729,6 +795,35 @@ async fn rn_send_through_the_api_reaches_a_cli_mailbox_once() {
     assert_eq!(listen().matches("controlled-body").count(), 1);
     let after = client.call("rn.send", send.clone()).await;
     assert_eq!(after["result"]["receipt"]["status"], "delivered", "{after}");
+    // Artifact는 내용이 아니라 참조로 도착합니다 (COMM-10).
+    {
+        use telos_core::artifact::{ArtifactStore, NewArtifact};
+        let version = a
+            .core
+            .artifacts
+            .put_bytes(
+                NewArtifact {
+                    artifact_id: None,
+                    task_id: "task-ref".into(),
+                    task_revision: 1,
+                    run_id: "run-ref".into(),
+                    output_name: "report".into(),
+                    kind: ArtifactKind::Text,
+                    content_type: "text/plain".into(),
+                    source_revision: None,
+                },
+                b"artifact-content-stays-in-core",
+            )
+            .unwrap();
+        let with_ref = json!({"idempotencyKey": "send-ref", "endpoint": endpoint, "text": "see-the-report", "ttlSecs": 60,
+            "artifacts": [{"artifactId": version.artifact_id, "versionId": version.version_id}]});
+        let sent = client.call("rn.send", with_ref).await;
+        assert!(sent["result"]["message"]["messageId"].is_string(), "{sent}");
+        let inbox = listen();
+        let line = format!("artifact {}@{}", version.artifact_id, version.version_id);
+        assert_eq!(inbox.matches(&line).count(), 1, "{inbox}");
+        assert!(!inbox.contains("artifact-content-stays-in-core"), "{inbox}");
+    }
     // 같은 키에 다른 내용은 충돌, 다른 Host 대상은 거부입니다.
     let mut changed = send.clone();
     changed["text"] = json!("other");

@@ -182,6 +182,10 @@ pub struct Enveloped<'a> {
 
 const MESSAGE_COLS: &str =
     "id, sender, sender_agent, sender_repo, recipient, via, reply_to, body, wake, sent_at, approval, files";
+// §10, §12.2 COMM-10: insert_envelope already commits the complete envelope
+// with the message. An older envelope without references or an ordinary message
+// without an envelope yields SQL NULL. No schema change or second copy is needed.
+const ARTIFACTS: &str = "(SELECT json_extract(envelope, '$.artifacts') FROM envelopes WHERE message_id = messages.id)";
 const SESSION_COLS: &str = "name, key, agent, cwd, repo, branch, doing, tier, last_seen, attached, mailbox, wired";
 
 impl Store {
@@ -370,7 +374,7 @@ impl Store {
     }
 
     pub fn message(&self, id: &str) -> Result<Option<Message>> {
-        let sql = format!("SELECT {MESSAGE_COLS}, held FROM messages WHERE id = ?1");
+        let sql = format!("SELECT {MESSAGE_COLS}, held, {ARTIFACTS} FROM messages WHERE id = ?1");
         Ok(self.db.query_row(&sql, [id], |r| self.row(r)).optional()?)
     }
 
@@ -382,7 +386,7 @@ impl Store {
     /// (their ids, random within a millisecond, say nothing of it).
     pub fn unread(&self, recipient: &str) -> Result<Vec<Message>> {
         let mut st = self.db.prepare_cached(&format!(
-            "SELECT {MESSAGE_COLS}, held FROM messages WHERE recipient = ?1 AND read_at IS NULL AND held = 0 AND {OPEN}
+            "SELECT {MESSAGE_COLS}, held, {ARTIFACTS} FROM messages WHERE recipient = ?1 AND read_at IS NULL AND held = 0 AND {OPEN}
              ORDER BY sent_at, rowid"
         ))?;
         self.expire(crate::util::now_ms())?;
@@ -415,7 +419,7 @@ impl Store {
     pub fn held(&self) -> Result<Vec<Message>> {
         self.expire(crate::util::now_ms())?;
         let mut st = self.db.prepare_cached(&format!(
-            "SELECT {MESSAGE_COLS}, held FROM messages WHERE held = 1 AND {OPEN} ORDER BY sent_at, rowid"
+            "SELECT {MESSAGE_COLS}, held, {ARTIFACTS} FROM messages WHERE held = 1 AND {OPEN} ORDER BY sent_at, rowid"
         ))?;
         let rows = st.query_map([], |r| self.row(r))?;
         Ok(rows.collect::<rusqlite::Result<_>>()?)
@@ -944,6 +948,11 @@ fn message(r: &Row) -> rusqlite::Result<Message> {
         notify: false,
         sent_at: r.get(9)?,
         approval: r.get::<_, Option<String>>(10)?.and_then(|a| serde_json::from_str(&a).ok()),
+        artifacts: match r.get::<_, Option<String>>(13)? {
+            Some(json) => serde_json::from_str(&json)
+                .map_err(|e| rusqlite::Error::FromSqlConversionFailure(13, rusqlite::types::Type::Text, Box::new(e)))?,
+            None => Vec::new(),
+        },
         files: Vec::new(),
     })
 }
@@ -1160,6 +1169,7 @@ mod tests {
             notify: false,
             sent_at: 0,
             approval: None,
+            artifacts: Vec::new(),
             files: Vec::new(),
         };
         store.insert(&mut to("1", "gone"), false).unwrap();
@@ -1236,6 +1246,7 @@ mod tests {
             notify: false,
             sent_at: 0,
             approval: None,
+            artifacts: Vec::new(),
             files: Vec::new(),
         }
     }
@@ -1312,6 +1323,7 @@ mod tests {
             notify: false,
             sent_at: 0,
             approval: None,
+            artifacts: Vec::new(),
             files: vec![file("notes.md", "# notes\n"), file("run.log", "ok\n")],
         }
     }
@@ -1526,6 +1538,7 @@ mod receipt_tests {
             notify: false,
             sent_at: util::now_ms(),
             approval: None,
+            artifacts: Vec::new(),
             files: Vec::new(),
         }
     }
@@ -1630,6 +1643,43 @@ mod receipt_tests {
     }
 
     #[test]
+    fn artifact_references_survive_reopen_and_legacy_messages_have_none() {
+        // §10, §12.2 COMM-10: the original schema 2 envelope column is sufficient.
+        let dir = temp_dir("refs");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("network.db");
+        let now = util::now_ms();
+        {
+            let store = Store::open(&path, dir.join("inbox")).unwrap();
+            for (key, envelope) in [
+                ("legacy", "{}"),
+                ("empty", r#"{"artifacts":[]}"#),
+                ("refs", r#"{"artifacts":[{"artifactId":"summary","versionId":"v1"}]}"#),
+            ] {
+                let kept = Enveloped { sender_fp: "core", key, digest: key, envelope };
+                assert!(store.insert_envelope(&msg(key), "cli:review", now + 60_000, &kept, now).unwrap());
+            }
+            store.insert(&mut msg("plain"), false).unwrap();
+        }
+        let store = Store::open(&path, dir.join("inbox")).unwrap();
+        for id in ["legacy", "empty", "plain"] {
+            assert!(store.message(id).unwrap().unwrap().artifacts.is_empty());
+        }
+        let stored = store.message("refs").unwrap().unwrap();
+        assert_eq!(
+            stored.artifacts,
+            [telos_schema::ArtifactVersionRef { artifact_id: "summary".into(), version_id: "v1".into() }]
+        );
+        store.hold("refs", "test", now).unwrap();
+        let held = store.held().unwrap();
+        assert_eq!(held[0].artifacts, stored.artifacts);
+        assert!(crate::render::for_human(&held).contains("artifact summary@v1"));
+        assert!(!dir.join("backups").exists());
+        drop(store);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn after_a_restart_mail_handed_off_is_unconfirmed_and_the_rest_waits_as_it_was() {
         let dir = temp_dir("db");
         std::fs::create_dir_all(&dir).unwrap();
@@ -1692,6 +1742,7 @@ mod receipt_tests {
             assert_eq!(status(&store, "U"), (Status::Queued, None));
             assert_eq!(status(&store, "H"), (Status::Held, None));
             assert_eq!(unread(&store), ["U"]);
+            assert!(store.message("U").unwrap().unwrap().artifacts.is_empty());
         }
         let mut copies: Vec<String> = std::fs::read_dir(dir.join("backups"))
             .unwrap()

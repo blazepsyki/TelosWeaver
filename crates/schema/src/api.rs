@@ -534,6 +534,8 @@ pub struct TasksToolParams {
 
 /// 한 번에 읽는 최대 바이트입니다. Base64 확장 뒤에도 프레임 상한 안에 들어가게 둡니다.
 pub const MAX_ARTIFACT_READ_BYTES: u32 = 512 * 1024;
+/// `rn.send` 하나에 넣을 수 있는 Artifact 참조 수 (COMM-10).
+pub const MAX_RN_ARTIFACT_REFS: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -651,6 +653,10 @@ pub struct RnSendParams {
     pub text: String,
     /// 이 시간이 지나면 전달하지 않습니다 (COMM-07).
     pub ttl_secs: u32,
+    /// 큰 내용은 본문 대신 같은 프로젝트의 Artifact Version으로 참조합니다 (COMM-10, §10·§12.2).
+    /// Core는 전송 전에 각 참조가 있는지 확인합니다. 내용은 RN으로 보내지 않습니다.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifacts: Vec<crate::ArtifactVersionRef>,
 }
 
 /// 전송 접수와 실제 전달·실행·검증은 다른 상태입니다 (COMM-05).
