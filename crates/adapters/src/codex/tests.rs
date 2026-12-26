@@ -873,6 +873,25 @@ fn actual_multi_step_usage_is_cumulative_per_run_not_per_thread() {
     }
 }
 #[test]
+fn mcp_tool_calls_name_the_server_and_tool_without_arguments() {
+    let mut mapper = protocol::Mapper::new("thread-fixture".into(), "turn-fixture".into());
+    let params = json!({"threadId": "thread-fixture", "turnId": "turn-fixture", "item": {
+        "type": "mcpToolCall", "id": "call-1", "server": "telos", "tool": "report_task_result",
+        "status": "inProgress", "arguments": {"token": "secret-value"}}});
+    let mapped = mapper.map("item/started", &params).unwrap();
+    let started = mapped
+        .iter()
+        .find_map(|m| match &m.payload {
+            ProviderEventPayload::ToolStarted(t) => Some(t.clone()),
+            _ => None,
+        })
+        .expect("tool started");
+    assert_eq!(started.name, "mcp_tool");
+    assert_eq!(started.summary.as_deref(), Some("telos/report_task_result"));
+    let payloads: Vec<_> = mapped.iter().map(|m| format!("{:?}", m.payload)).collect();
+    assert!(!payloads.concat().contains("secret-value"));
+}
+#[test]
 fn usage_regression_and_foreign_turns_fail_closed() {
     let mut mapper = protocol::Mapper::new("thread-fixture".into(), "turn-fixture".into());
     let mut frame: Value = serde_json::from_str(

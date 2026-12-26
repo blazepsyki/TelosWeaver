@@ -517,9 +517,12 @@ async fn start_once(
             if overrides.get(format!("mcp_servers.{name}.enabled")).is_some() {
                 return Err(error(FailureKind::Configuration, "Task MCP server name conflicts with an existing server"));
             }
+            // Codex 0.180부터 MCP 도구 호출마다 승인을 묻습니다. Task MCP는 Core가 Run별 자격과 범위로 검사하므로
+            // 이 서버만 승인 없이 부르게 합니다(Claude의 `mcp__<name>__*` 허용과 같은 정책, OD-38).
             overrides[format!("mcp_servers.{name}")] = json!({
                 "command": binding.command, "args": binding.args,
                 "enabled": true, "required": true,
+                "default_tools_approval_mode": "approve",
                 "env": { TASK_MCP_CREDENTIAL_FILE_ENV: binding.credential_file }
             });
             format!("Use only the {name} Task MCP server for authorized task operations. Follow the supplied permission policy.")

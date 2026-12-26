@@ -144,10 +144,18 @@ impl Mapper {
                         ));
                     }
                     if self.started.insert(id.into()) {
+                        // MCP 호출은 서버·도구 이름만 요약에 남깁니다. 인자는 비밀이 섞일 수 있어 넣지 않습니다.
+                        let summary = (kind == "mcpToolCall")
+                            .then(|| {
+                                let server = item.get("server").and_then(Value::as_str)?;
+                                let tool = item.get("tool").and_then(Value::as_str)?;
+                                Some(format!("{server}/{tool}"))
+                            })
+                            .flatten();
                         result.push(Mapped {
                             payload: ProviderEventPayload::ToolStarted(ToolStartedPayload {
                                 name: name.into(),
-                                summary: None,
+                                summary,
                             }),
                             tool_id: Some(id.into()),
                         });
