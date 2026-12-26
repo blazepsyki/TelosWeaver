@@ -438,7 +438,7 @@ impl RnClient {
             })
         };
         // §10, §12.2 COMM-10: the fork also checks both IDs and duplicate pairs.
-        if params.artifacts.len() > 16 {
+        if params.artifacts.len() > telos_schema::api::MAX_RN_ARTIFACT_REFS {
             return Err(reject(
                 RnErrorCode::InvalidParams,
                 "Artifact 참조는 16개까지 허용합니다.",

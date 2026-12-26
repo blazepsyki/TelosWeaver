@@ -795,6 +795,35 @@ async fn rn_send_through_the_api_reaches_a_cli_mailbox_once() {
     assert_eq!(listen().matches("controlled-body").count(), 1);
     let after = client.call("rn.send", send.clone()).await;
     assert_eq!(after["result"]["receipt"]["status"], "delivered", "{after}");
+    // Artifact는 내용이 아니라 참조로 도착합니다 (COMM-10).
+    {
+        use telos_core::artifact::{ArtifactStore, NewArtifact};
+        let version = a
+            .core
+            .artifacts
+            .put_bytes(
+                NewArtifact {
+                    artifact_id: None,
+                    task_id: "task-ref".into(),
+                    task_revision: 1,
+                    run_id: "run-ref".into(),
+                    output_name: "report".into(),
+                    kind: ArtifactKind::Text,
+                    content_type: "text/plain".into(),
+                    source_revision: None,
+                },
+                b"artifact-content-stays-in-core",
+            )
+            .unwrap();
+        let with_ref = json!({"idempotencyKey": "send-ref", "endpoint": endpoint, "text": "see-the-report", "ttlSecs": 60,
+            "artifacts": [{"artifactId": version.artifact_id, "versionId": version.version_id}]});
+        let sent = client.call("rn.send", with_ref).await;
+        assert!(sent["result"]["message"]["messageId"].is_string(), "{sent}");
+        let inbox = listen();
+        let line = format!("artifact {}@{}", version.artifact_id, version.version_id);
+        assert_eq!(inbox.matches(&line).count(), 1, "{inbox}");
+        assert!(!inbox.contains("artifact-content-stays-in-core"), "{inbox}");
+    }
     // 같은 키에 다른 내용은 충돌, 다른 Host 대상은 거부입니다.
     let mut changed = send.clone();
     changed["text"] = json!("other");
