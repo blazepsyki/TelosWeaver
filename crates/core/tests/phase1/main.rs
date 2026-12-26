@@ -9,6 +9,7 @@
 //! 마스터는 실제 Provider이며 단계마다 지시문을 받아 결정 하나를 냅니다. 결정이 거부되거나 다른 kind면 세 번까지 다시 묻습니다.
 //! Provider는 `provider:model`로 바꿉니다: `TELOS_E2E_MASTER`(기본 `claude:haiku`), `TELOS_E2E_DRAFT`(기본 `claude:haiku`),
 //! `TELOS_E2E_REVIEW`(기본 `agy:gemini-4-carbon-low`), `TELOS_E2E_CODER`(기본 `claude:haiku`).
+//! `TELOS_E2E_HIDDEN_LISTING`(쉼표 구분 Provider)은 해당 Provider를 VS Code 목록 숨김(`hidden`)으로 실행합니다.
 //! 실행: `cargo test -p telos-core --test phase1 -- --ignored --nocapture --test-threads 1`
 
 #[path = "../fixtures/workspace/mod.rs"]
@@ -190,8 +191,14 @@ impl Live {
         picks: &[Pick],
         git_repo: bool,
         files: &[(&str, &str)],
-        defaults: LaunchDefaults,
+        mut defaults: LaunchDefaults,
     ) -> Self {
+        // `TELOS_E2E_HIDDEN_LISTING=agy`: Linux Remote SSH처럼 확장 데이터 폴더에 인증이 없을 때 (OD-42).
+        if let Ok(list) = std::env::var("TELOS_E2E_HIDDEN_LISTING") {
+            defaults
+                .hidden_listings
+                .extend(list.split(',').filter(|p| !p.is_empty()).map(String::from));
+        }
         let dir = TempDir::new(name);
         let project = dir.root.join("project");
         std::fs::create_dir_all(&project).unwrap();

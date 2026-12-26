@@ -279,7 +279,11 @@ pub async fn phase1_adapters(
                 }),
                 cancel_grace: CANCEL_GRACE,
             })
-            .with_vscode_listing(VsCodeListing::Listed)
+            .with_vscode_listing(if defaults.hidden(telos_adapters::claude::PROVIDER_ID) {
+                VsCodeListing::Hidden
+            } else {
+                VsCodeListing::Listed
+            })
             .with_approvals(if defaults.claude_live_approval {
                 telos_adapters::claude::ClaudeApprovals::Prompt
             } else {
@@ -301,11 +305,19 @@ pub async fn phase1_adapters(
                 request_timeout: CODEX_REQUEST_TIMEOUT,
                 cancel_grace: CANCEL_GRACE,
             },
-            CodexVscodeListing::Listed,
+            if defaults.hidden(telos_adapters::codex::PROVIDER_ID) {
+                CodexVscodeListing::Hidden
+            } else {
+                CodexVscodeListing::Listed
+            },
         )));
     }
     if let Some(cli) = found(telos_adapters::agy::PROVIDER_ID) {
-        let listing = AgyVsCodeListing::Listed;
+        let listing = if defaults.hidden(telos_adapters::agy::PROVIDER_ID) {
+            AgyVsCodeListing::Hidden
+        } else {
+            AgyVsCodeListing::Listed
+        };
         let executable = PathBuf::from(&cli.executable_path);
         let checked = AgyAdapter::verify_extension_data_dir(
             runtime.as_ref(),

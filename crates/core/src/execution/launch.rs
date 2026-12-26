@@ -88,6 +88,41 @@ pub struct LaunchDefaults {
     pub codex_run_timeout: Duration,
     pub agy_effort: Option<String>,
     pub agy_mode: Option<String>,
+    /// 설정 `providers.<id>.vscodeListing = "hidden"`인 Provider (§7.6, DEC-08). 없으면 `listed`입니다.
+    /// Antigravity의 `hidden`은 CLI 기본 데이터 폴더(`~/.gemini/antigravity-cli`)를 씁니다(Linux Remote SSH 인증, OD-42).
+    pub hidden_listings: std::collections::BTreeSet<String>,
+}
+
+impl LaunchDefaults {
+    /// 설정 항목에서 숨김 표시 Provider를 읽습니다. `listed`·`hidden` 밖의 값은 무시하지 않고 오류입니다.
+    pub fn with_listings(
+        mut self,
+        settings: &[telos_schema::ResolvedSetting],
+    ) -> Result<Self, String> {
+        for s in settings {
+            let Some(provider) = s
+                .key
+                .strip_prefix("providers.")
+                .and_then(|rest| rest.strip_suffix(".vscodeListing"))
+            else {
+                continue;
+            };
+            match s.value.as_str() {
+                Some("hidden") => {
+                    self.hidden_listings.insert(provider.to_owned());
+                }
+                Some("listed") => {
+                    self.hidden_listings.remove(provider);
+                }
+                _ => return Err(format!("{} must be \"listed\" or \"hidden\"", s.key)),
+            }
+        }
+        Ok(self)
+    }
+
+    pub fn hidden(&self, provider: &str) -> bool {
+        self.hidden_listings.contains(provider)
+    }
 }
 
 impl Default for LaunchDefaults {
@@ -104,6 +139,7 @@ impl Default for LaunchDefaults {
             codex_run_timeout: Duration::from_secs(1800),
             agy_effort: None,
             agy_mode: Some("accept-edits".into()),
+            hidden_listings: Default::default(),
         }
     }
 }
@@ -283,5 +319,37 @@ impl ProviderCatalog for AdapterCatalog {
         self.facts
             .get(&(provider.to_owned(), host_id.to_owned()))
             .cloned()
+    }
+}
+
+#[cfg(test)]
+mod listing_tests {
+    use super::LaunchDefaults;
+    use telos_schema::{ConfigLayer, ResolvedSetting};
+
+    fn setting(key: &str, value: &str) -> ResolvedSetting {
+        ResolvedSetting {
+            key: key.into(),
+            value: serde_json::json!(value),
+            layer: ConfigLayer::UserHost,
+            source_path: None,
+        }
+    }
+
+    #[test]
+    fn provider_listing_settings_choose_hidden_providers() {
+        let d = LaunchDefaults::default()
+            .with_listings(&[
+                setting("providers.agy.vscodeListing", "hidden"),
+                setting("providers.codex.vscodeListing", "listed"),
+                setting("providers.agy.models", "ignored"),
+            ])
+            .unwrap();
+        assert!(d.hidden("agy") && !d.hidden("codex") && !d.hidden("claude"));
+        assert!(
+            LaunchDefaults::default()
+                .with_listings(&[setting("providers.agy.vscodeListing", "secret")])
+                .is_err()
+        );
     }
 }

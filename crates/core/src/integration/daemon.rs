@@ -217,10 +217,19 @@ impl Phase1Daemon {
             );
         }
         let board = Arc::new(LaunchBoard::default());
+        // VS Code 목록 표시는 Adapter를 만들 때 정해지므로 Core를 열기 전에 설정을 읽습니다 (§7.6).
+        let listing_settings = crate::config::FileConfigService::new(
+            user_config_path(&config_home),
+            config_home.join("telos-weaver").join("installed.json"),
+        )
+        .resolve(&root)
+        .map(|(config, _)| config.settings)
+        .map_err(|e| format!("settings are invalid: {e:?}"))?;
+        let defaults = LaunchDefaults::default().with_listings(&listing_settings)?;
         let (adapters, notes) = phase1_adapters(
             &options.host_id,
             &board,
-            &LaunchDefaults::default(),
+            &defaults,
             &discoveries,
             runtime.clone(),
         )
