@@ -26,7 +26,7 @@
 |---|---|---|---|---|
 | OD-10 | 작업 위치 | 작업마다 `D:\worktree\TelosWeaver\ph1-<작업>` Worktree와 `ph1/<작업>` Branch를 쓰고, CLI는 그 Worktree를 작업 폴더로 실행합니다. 대표 저장소 작업 트리에서는 실행하지 않습니다 | 착수 지시 §1 | 적용 |
 | OD-11 | 세션 보존 | 위임 작업의 세션은 지우거나 Archive하지 않고 남깁니다. Codex는 App Server Thread(`source: vscode`), Antigravity는 `--app_data_dir=antigravity --project TelosWeaver`로 실행해 VS Code 확장 목록에 나오게 합니다([CLI 세션 표시 문서](../AGENT_CLI_VSCODE_SESSIONS.md) A3·C3). 병합 때 지우는 대상은 Adapter 실환경 시험이 만든 시험 세션과 환경 점검 세션뿐입니다 | 사용자 지정 | 적용 |
-| OD-12 | Codex 실행 | `codex app-server`를 [참고 클라이언트](../phase-0/evidence/PH0-CODEX/req022_app_server.py)로 실행합니다. 확장에 딸린 CLI, 사용자 기본 모델(현재 `gpt-6.3-astra`), effort `high`를 씁니다. `workspace-write` Sandbox, 네트워크 꺼짐, 승인 정책 `never`, 사용자 MCP 서버는 끕니다. 첫 Turn 뒤 후속 지시는 같은 Thread에 `--resume <ID>`로 보냅니다 | 권장안 | 적용 |
+| OD-12 | Codex 실행 | `codex app-server`를 [참고 클라이언트](../phase-0/evidence/PH0-CODEX/req022_app_server.py)로 실행합니다. 확장에 딸린 CLI, 사용자 기본 모델(현재 `gpt-6.3-astra`), effort `high`를 씁니다. `workspace-write` Sandbox, 네트워크 꺼짐, 승인 정책 `never`, 사용자 MCP 서버는 끕니다. 첫 Turn 뒤 후속 지시는 같은 Thread에 `--resume <ID>`로 보냅니다. VS Code 확장이 그 Thread를 열고 있어 Resume가 거부되면("active writer") `--fork <ID>`로 새 Thread를 만들어 보내고 배정표에 Fork ID를 적습니다. 사용량 한도로 Turn이 중단되면 재설정 시각 뒤 같은 Thread를 이어 갑니다. 그동안 담당을 바꾸지 않습니다 | 권장안 | 적용 |
 | OD-13 | Antigravity 실행 | `~\.gemini\bin\agy.exe`를 `--mode auto`, `--disable-slash-commands`, stream-json 입출력, 모델 `gemini-4-neon-high`로 실행합니다. 후속 지시는 `--conversation <ID>`로 보냅니다. Antigravity Shell에서 `rust-lld`가 Windows SDK를 찾지 못하므로, 실행 전에 `vcvars64.bat`에서 얻은 `LIB`·`LIBPATH`·`INCLUDE`를 프로세스 환경에 넣습니다(2026-12-27 점검) | 권장안 | 적용 |
 | OD-14 | 커밋 | 위임받은 CLI는 파일만 고치고 커밋하지 않습니다. Codex Sandbox는 대표 저장소 `.git` 쓰기를 막으므로 Worktree에서 커밋할 수 없습니다(2026-12-27 점검). 두 Provider를 같은 방식으로 맞춥니다. 통합 담당이 변경을 검토하고 그 작업 Branch에 `Co-authored-by` 표시와 함께 커밋합니다. 배정표의 착수·완료 기록도 통합 담당이 적습니다 | 권장안 | 적용 |
 | OD-15 | 지시 내용 | 착수 지시 §1·§3의 자기 절, Spec §19.6, 배정표, AGENTS.md를 읽게 하고 독점 경로만 수정하게 합니다. 계약 변경이 필요하면 코드를 바꾸지 말고 요청 초안을 증거 문서에 적고 멈추게 합니다 | 착수 지시 §1 | 적용 |
@@ -35,7 +35,7 @@
 
 | ID | 항목 | 결정 | 출처 | 상태 |
 |---|---|---|---|---|
-| OD-20 | Linux Host | `Psyki-NAS`(SSH 별칭, Windows OpenSSH와 Bitwarden SSH Agent, 사용자 `gth1919`)를 씁니다. Rust는 로그인 Shell의 `~/.cargo/bin`에 있습니다 | 사용자 지정 | 적용 |
+| OD-20 | Linux Host | `Psyki-NAS`(SSH 별칭, Windows OpenSSH와 Bitwarden SSH Agent, 사용자 `gth1919`)를 씁니다. Rust는 로그인 Shell의 `~/.cargo/bin`에 있습니다. Node는 nvm으로 설치돼 있어 비대화형 Shell에서는 `. ~/.nvm/nvm.sh`를 먼저 실행합니다. 시험용 Worktree는 `~/tw-<작업>`에 두고 병합 뒤 지웁니다 | 사용자 지정 | 적용 |
 | OD-21 | Linux 공용 Clone | 통합 담당이 `~/TelosWeaver`를 다시 만들고, 대표 저장소의 로컬 Commit을 SSH로 직접 보냅니다. GitHub push를 거치지 않습니다 | 권장안 | 적용 |
 | OD-22 | 실환경 시험 | H1·H2·H3과 Provider 실환경 시험은 매번 묻지 않고 실행합니다. 가벼운 시험 모델(H0 D10)과 저장소 밖 일회용 폴더만 쓰고, 사용량 한도에 걸리면 기다렸다가 다시 실행합니다 | 권장안 | 적용 |
 | OD-23 | Remote SSH 화면 경로 | VS Code Remote SSH 화면 조작은 통합 담당이 할 수 없습니다. SSH 명령 실행 증거는 통합 담당이 모으고, 화면 경로 확인 항목은 H3 보고에서 사용자 확인 항목으로 따로 적습니다 | 권장안 | 적용 |
@@ -48,3 +48,4 @@
 | 날짜 | 변경 | 기록자 |
 |---|---|---|
 | 2026-12-27 | 처음 작성 | `claude-opus-5.5/session-c9336d2c` |
+| 2026-12-27 | OD-12에 Fork·사용량 한도 처리, OD-20에 nvm·Worktree 위치 추가 | `claude-opus-5.5/session-c9336d2c` |
