@@ -6,7 +6,7 @@
 | 담당 | Codex CLI, Thread `01a2b34e-2732-7c12-b674-3b01c6e26add` |
 | Branch / Worktree | `ph1/config` / `D:\worktree\TelosWeaver\ph1-config` |
 | 기준 Commit | `dda0a04`에 통합 담당이 `toml` 의존성을 추가한 `6eb0c30`입니다. |
-| 결과 Commit | OD-14에 따라 커밋하지 않았습니다. 통합 담당이 검토 후 기록합니다. |
+| 결과 Commit | `17b4253`(Codex 작업, 통합 담당 커밋, OD-14. `Cargo.lock`의 `toml` 한 줄 포함) |
 | 계약 기준 | 배정표 §1의 `33e8292`와 REQ1-004를 포함합니다. 설정 계약 `f48eb27`과 인터페이스 `de5fd51`을 확인했습니다. |
 
 ## 1. 수정 파일
@@ -41,7 +41,7 @@
 ## 3. Stub·미지원·미검증
 
 - `ConfigService` 네 메서드를 구현했습니다. Daemon 연결, Phase 0 정책 전환, Run 저장, 긴급 권한 철회, 실제 Host 식별·CLI 탐지·인증·명령 실행은 이번 검증 범위 밖입니다. 실행 파일을 지정하지 않았을 때의 §7.5 탐지는 기존 Host 경로에서 처리해야 합니다. 인증 정보는 설정에 추가하지 않았습니다.
-- 전역 MCP/Hook을 자동으로 등록하지 않습니다. 실제 Provider 설정, RN 설치 도구의 Backup·Diff, E2E-09, VS Code 화면, Linux와 Remote SSH는 시험하지 않았습니다. PH1-RN과 통합 담당이 일회용 환경에서 확인해 주십시오.
+- 전역 MCP/Hook을 자동으로 등록하지 않습니다. 실제 Provider 설정, RN 설치 도구의 Backup·Diff, E2E-09, VS Code 화면, Remote SSH는 시험하지 않았습니다(Linux 단위·통합 시험은 §4의 psyki-nas 행). PH1-RN과 통합 담당이 일회용 환경에서 확인해 주십시오.
 - 설치 경로는 객체 키를 점으로 구분합니다. 키 자체의 점과 배열 인덱스는 지원하지 않습니다. JSON은 다시 직렬화하므로 공백과 순서가 달라질 수 있습니다. TOML은 독립된 표를 추가하거나 제거한 뒤 전체 값을 대조합니다. 전체 재직렬화가 필요하고 원문에 `#`이 있으면 주석 유실을 피하기 위해 거부합니다.
 - 두 파일의 교체는 단일 Transaction이 아닙니다. 교체 사이 프로세스 강제 종료와 잠금에 참여하지 않는 외부 편집기의 동시 쓰기는 완전히 방지하지 못합니다. 설치 전 Backup·Diff와 중단 후 기록 대조를 PH1-RN에서 확인해 주십시오.
 
@@ -54,6 +54,8 @@
 | `cargo test --workspace --offline` | 2026-12-27 | Windows / Psyki-HOME | 회귀 실패 없음 | 346개 통과, 실패 0개, 무시 50개 | 0 | 워크스페이스 회귀 |
 | `cargo clippy --workspace --all-targets --offline -- -D warnings` | 2026-12-27 | Windows / Psyki-HOME | 경고 없음 | 통과 | 0 | 정적 검사 |
 | `cargo fmt --all --check` | 2026-12-27 | Windows / Psyki-HOME | 포맷 차이 없음 | 통과 | 0 | 포맷 검사 |
+| `cargo test --offline --workspace` | 2026-12-27 | Linux x64 / psyki-nas (Worktree `~/tw-ph1-config`, `17b4253`) | 회귀 실패 없음 | 347개 통과, 실패 0개, 무시 50개(통합 담당 실행) | 0 | 워크스페이스 회귀 |
+| `cargo clippy --offline --workspace --all-targets -- -D warnings` | 2026-12-27 | Linux x64 / psyki-nas | 경고 없음 | 통과(통합 담당 실행) | 0 | 정적 검사 |
 
 - rustc와 cargo는 1.100.0입니다. Provider CLI·Extension·RN·Node를 직접 실행하는 실환경 시험은 하지 않았습니다.
 - 첫 `cargo check -p telos-core --offline`에서 `libsqlite3-sys`의 `cl.exe`가 종료 코드 2를 반환했습니다. 프로세스의 `TEMP`와 `TMP`를 이 Worktree의 `target/tmp`로 지정한 뒤 재검사와 위 Core 시험이 통과했습니다. 네트워크는 사용하지 않았습니다.
