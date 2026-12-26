@@ -75,8 +75,7 @@
 - `rn.status`는 `available: false`, `rn.send`는 `unsupported_method`입니다(PH1-RN 통합 전).
 - `tasks.inspect`의 `results`·`diffs`는 비어 있습니다. 결과 묶음은 Task MCP `get_task_result`, Diff는 `artifacts`의 `workspace-diff`로 봅니다.
 - Task MCP 자격은 Core 재시작 뒤 이어지지 않습니다. 재시작 뒤 이전 Run은 재조정 대상입니다(§14.3).
-- 실제 Provider가 `telos-weaver task-mcp`를 띄워 도구를 부르는 실환경 시험은 아직 하지 않았습니다(Adapter의 주입 시험과 이 작업의 Fake 시험만 있음). H2 실환경 E2E에서 확인합니다.
-- VS Code 확장은 아직 `0.2`를 씁니다. PH1-EXT가 `1.0`으로 바꿀 때까지 확장은 Phase 1 Daemon에 연결하지 못합니다.
+- 실제 Provider가 `telos-weaver task-mcp`를 띄워 도구를 부르는 실환경 시험(`tests/phase1_mcp_live.rs`, H2)은 Windows의 Claude·Antigravity에서 통과했습니다(§4). Linux(`Psyki-NAS`)에서는 Claude(OAuth 세션 만료)와 Antigravity(인증 실패)가 모두 인증 단계에서 끝나 확인하지 못했습니다. 두 CLI에 다시 로그인해야 합니다. Codex는 사용량 한도가 풀린 뒤 실행합니다.
 
 ## 4. 시험
 
@@ -88,6 +87,9 @@
 | `cargo test --workspace` (Phase 1 데몬 수정 후 재실행) | 2026-12-27 | Windows 11 x64 / Psyki-HOME | 회귀 없음 | 414개 통과, 실패 0개, 무시 60개. clippy 통과 | 0 | 워크스페이스 회귀(`9659897`) |
 | `cargo test --offline --workspace`, `cargo clippy --offline --workspace --all-targets -- -D warnings`, `cargo fmt --all --check` | 2026-12-27 | Linux x64 / Psyki-NAS | 회귀·경고 없음 | 414개 통과, 실패 0개, 무시 62개. clippy 통과, fmt 차이 없음 | 0 | 워크스페이스 회귀(`9659897`) |
 | `cargo test --offline -p telos-core --test host_linux -- --ignored` | 2026-12-27 | Linux x64 / Psyki-NAS | 실제 Phase 1 데몬 연결·권한·정리 | 1개 통과. 준비 5,858 ms, `1.0` hello `client` 범위, health에 세 Provider `ok`. 첫 실행(`bc620c6`)은 준비 10초 한도 초과로 실패했고, 탐지 속도 수정과 한도 60초 조정 뒤 통과 | 0 | 실환경 데몬(모델 호출 없음) |
+| `cargo test -p telos-core --test phase1_mcp_live -- --ignored` | 2026-12-27 | Windows 11 x64 / Psyki-HOME, Claude Code 2.1.358 `haiku` | 실제 Worker가 Task MCP로 보고 | 1개 통과. Run 10.9초 `succeeded`, 도구 `mcp__telos__get_agent_status`·`mcp__telos__report_task_result`(앞에 Claude의 `ToolSearch`), 출력 `answer`=`pong`, `task-report` Artifact, Run 종료 뒤 자격 파일 삭제 | 0 | 실환경(모델 호출) |
+| 같은 시험, `TELOS_H1_PROVIDER=agy TELOS_H1_MODEL=gemini-4-carbon-low` | 2026-12-27 | Windows 11 x64 / Psyki-HOME, Antigravity CLI 1.6.4 | 같음 | 1개 통과. Run 21.3초 `succeeded`, 도구 `mcp(telos-task_telos/get_agent_status)`·`mcp(telos-task_telos/report_task_result)`, 출력·보고·자격 폐기 같음 | 0 | 실환경(모델 호출) |
+| 같은 시험(Claude·Antigravity) | 2026-12-27 | Linux x64 / Psyki-NAS | 같음 | 실패(환경). Claude: `authentication` "OAuth session expired and could not be refreshed"(0.8초), Antigravity: `authentication` "authentication failed or timed out"(0.5초). Provider가 모델을 부르기 전에 끝남 | 101 | 실환경, 인증 필요 |
 
 | 시험 | 확인 |
 |---|---|
