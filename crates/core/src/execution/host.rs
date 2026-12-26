@@ -27,8 +27,8 @@ use telos_schema::{
     ApprovalAction, ApprovalActor, ApprovalAnswer, ApprovalKind, ApprovalRequiredPayload,
     ArtifactHolder, ArtifactKind, ArtifactVersionRef, ContextSnapshot, FailureKind, JournalKind,
     JournalScope, JsonObject, PROVIDER_EVENT_SCHEMA_VERSION, ProcessEvidence, ProviderEvent,
-    ProviderEventPayload, ReportedOutput, RunContext, RunEventViolation, RunStarted, RunStatus,
-    TaskSpec, WorkspaceMode, check_run_events,
+    ProviderEventPayload, ReportedOutput, RunContext, RunEventChecker, RunStarted, RunStatus,
+    TaskSpec, WorkspaceMode,
 };
 use tokio::{sync::broadcast, task::JoinHandle};
 
@@ -561,6 +561,7 @@ async fn monitor(
     let mut events: Vec<ProviderEvent> = Vec::new();
     let mut bytes = 0_usize;
     let mut fault: Option<Fault> = None;
+    let mut checker = RunEventChecker::default();
     let mut stream = adapter.events(&run_id, 0).ready_chunks(64);
     'collect: while let Some(chunk) = stream.next().await {
         let mut batch = Vec::with_capacity(chunk.len());
@@ -604,18 +605,14 @@ async fn monitor(
                 });
                 break;
             }
-            events.push(event.clone());
-            match check_run_events(&events) {
-                Ok(_) | Err(RunEventViolation::MissingTermination) => {}
-                Err(_) => {
-                    events.pop();
-                    fault = Some(Fault {
-                        limit: false,
-                        message: "invalid provider event sequence",
-                    });
-                    break;
-                }
+            if checker.push(&event).is_err() {
+                fault = Some(Fault {
+                    limit: false,
+                    message: "invalid provider event sequence",
+                });
+                break;
             }
+            events.push(event.clone());
             bytes += size;
             if let Ok(ProviderEventPayload::ApprovalRequired(request)) =
                 ProviderEventPayload::parse(event.kind, &event.payload)

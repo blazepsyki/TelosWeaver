@@ -1,7 +1,7 @@
 # H3 확인 보고(초안)
 
 - 작성: `claude-opus-5.5/session-c9336d2c`(PH1-INTEGRATION), 2026-12-27
-- 기준: `master` `dad043c` + `ph1/h3map`(MASTER-05 사용량 확인 추가)
+- 기준: `master` `dad043c` + `ph1/h3map`(MASTER-05 사용량 확인 추가) + `ph1/evcap`(이벤트 상한 시험)
 - 판정 권한: H3는 사용자가 확정합니다. 이 문서는 확정 요청 자료이며, 아직 H3 통과가 아닙니다.
 - 항목별 근거: [H0_ACCEPTANCE_MAP.md](../../H0_ACCEPTANCE_MAP.md)의 "결과 (H3)" 열
 
@@ -9,8 +9,8 @@
 
 | Host | Rust 워크스페이스 | 추가 |
 | --- | --- | --- |
-| Windows | 443개 통과, 실패 0개, 무시 64개 | `phase1_h2` 반복 통과 |
-| Linux(Psyki-NAS) | 443개 통과, 실패 0개, 무시 66개 | `host_linux --ignored`, `phase1_h2` 3회, clippy, fmt 통과 |
+| Windows | 445개 통과, 실패 0개, 무시 64개 | `phase1_h2` 반복 통과 |
+| Linux(Psyki-NAS) | 445개 통과, 실패 0개, 무시 66개 | `host_linux --ignored`, `phase1_h2` 3회, clippy, fmt 통과 |
 
 무시된 시험은 실제 Provider·`telos-rn`이 필요한 `#[ignore]` 시험입니다. 그중 이번에 실제로 돌린 것은 아래 2절에 있는 것뿐입니다.
 
@@ -28,9 +28,9 @@
 
 | 판정 | 행 수 |
 | --- | --- |
-| 충족 | 46 |
+| 충족 | 47 |
 | 충족(W): Windows 실환경까지, 다른 필수 환경 남음 | 11 |
-| 부분 | 26 |
+| 부분 | 25 |
 | 회귀 대기(RN 통합 때 실행) | 4 |
 | 미검증(UI 화면) | 5 |
 | 미충족(구현 없음) | 13 |
@@ -43,4 +43,7 @@
 4. **실제 Worker의 하위 Task 생성**(DELEG-01 E, E2E-04): 실환경 시험이 아직 없습니다.
 5. **Codex Phase 1 실환경**: Task MCP와 E2E를 Codex로 실행하지 않았습니다.
 6. **이월 P1-5**(SAFE-03): Core 프로세스 증거(SB-12·13)는 구현되지 않았습니다.
-7. **이벤트 수 상한 시험**(OPS-02, E2E-08): `MAX_RUN_EVENTS`에 도달하는 경우의 시험이 없습니다.
+
+## 5. 이번 확인에서 고친 결함
+
+- **이벤트 검사가 제곱 시간**: Host가 이벤트를 하나 받을 때마다 그 Run의 이벤트 전체를 다시 파싱했습니다(`check_run_events`). 상한 시험(50,000개)이 10분 넘게 끝나지 않아 드러났습니다. schema에 증분 검사기 `RunEventChecker`를 추가했고, Host는 이벤트 하나마다 일정한 시간만 쓰도록 바꿨습니다. 같은 시험은 이제 약 3초 걸립니다. `check_run_events`는 같은 검사기를 쓰므로 규칙은 바뀌지 않았습니다(`contracts::incremental_checker_matches_the_whole_run_check_and_keeps_state_on_rejection`).

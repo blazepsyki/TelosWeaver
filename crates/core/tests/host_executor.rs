@@ -172,6 +172,51 @@ async fn invalid_event_sequences_are_interrupted() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn event_count_and_size_limits_fail_the_run_as_resource_limit() {
+    // 이벤트 수 상한(OPS-02, E2E-08): 상한까지만 저장하고 나머지는 버립니다.
+    let c = Core::new("flood", false).await;
+    let (run_id, report) = c.run(spec("r3", "flood", WorkspaceMode::None, None)).await;
+    assert_eq!(report.status, RunStatus::Failed);
+    assert_eq!(report.failure, Some(FailureKind::ResourceLimit));
+    assert_eq!(
+        report.message.as_deref(),
+        Some("provider events exceeded the run limit")
+    );
+    let stored = c
+        .core
+        .store
+        .run_events(&run_id, 0, telos_core::execution::MAX_RUN_EVENTS + 10)
+        .unwrap();
+    assert_eq!(stored.len(), telos_core::execution::MAX_RUN_EVENTS);
+
+    // 이벤트 총량 상한: 저장한 이벤트의 합이 상한을 넘지 않습니다.
+    let c = Core::new("bulk", false).await;
+    let (run_id, report) = c.run(spec("r5", "bulk", WorkspaceMode::None, None)).await;
+    assert_eq!(report.failure, Some(FailureKind::ResourceLimit));
+    let stored = c
+        .core
+        .store
+        .run_events(&run_id, 0, telos_core::execution::MAX_RUN_EVENTS + 10)
+        .unwrap();
+    assert!(stored.len() < telos_core::execution::MAX_RUN_EVENTS);
+    let bytes: usize = stored
+        .iter()
+        .map(|e| serde_json::to_vec(e).unwrap().len())
+        .sum();
+    assert!(
+        bytes <= telos_core::execution::MAX_RUN_EVENT_BYTES,
+        "{bytes}"
+    );
+
+    // 이벤트 하나의 크기 상한: 큰 이벤트는 저장하지 않습니다.
+    let c = Core::new("huge", false).await;
+    let (run_id, report) = c.run(spec("r4", "huge", WorkspaceMode::None, None)).await;
+    assert_eq!(report.status, RunStatus::Failed);
+    assert_eq!(report.failure, Some(FailureKind::ResourceLimit));
+    assert_eq!(c.core.store.run_events(&run_id, 0, 100).unwrap().len(), 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn configuration_drift_after_the_snapshot_blocks_the_start() {
     let dir = TempDir::new("host-drift");
     let project = dir.root.join("project");

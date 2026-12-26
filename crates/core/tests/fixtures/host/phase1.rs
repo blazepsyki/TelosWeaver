@@ -182,9 +182,60 @@ impl AgentAdapter for Fake {
             native_turn_id: None,
         })
     }
-    fn events(&self, id: &str, _: u64) -> BoxStream<'static, Result<ProviderEvent, AdapterError>> {
+    fn events(
+        &self,
+        id: &str,
+        after: u64,
+    ) -> BoxStream<'static, Result<ProviderEvent, AdapterError>> {
         let id = id.to_owned();
         let (mode, cancel) = self.runs.lock().unwrap().get(&id).unwrap().clone();
+        if mode == "flood" || mode == "bulk" || mode == "huge" {
+            // 상한 시험: 취소 뒤 다시 읽으면 종료 이벤트만 돌려줍니다.
+            if after > 0 {
+                let tail: Vec<_> = finished(
+                    &id,
+                    TurnStatus::Cancelled,
+                    ProcessTermination::TerminatedOnRequest,
+                )
+                .into_iter()
+                .skip(3)
+                .zip(after + 1..)
+                .map(|(mut e, seq)| {
+                    e.sequence = seq;
+                    e
+                })
+                .collect();
+                return futures::stream::iter(tail.into_iter().map(Ok)).boxed();
+            }
+            let (count, text) = if mode == "flood" || mode == "bulk" {
+                (telos_core::execution::MAX_RUN_EVENTS, "x".to_owned())
+            } else {
+                (1, "x".repeat(telos_core::execution::MAX_EVENT_BYTES))
+            };
+            let start = event(
+                &id,
+                1,
+                ProviderEventPayload::SessionStarted(SessionStartedPayload {
+                    provider_version: None,
+                    model: None,
+                }),
+            );
+            // flood는 수 상한이 총량 상한보다 먼저 걸리도록 native id 없이 작은 이벤트를 만들고,
+            // bulk는 native id를 붙여 총량 상한(MAX_RUN_EVENT_BYTES)이 먼저 걸리게 합니다.
+            let small = mode == "flood";
+            let deltas = (0..count).map(move |i| {
+                let payload = ProviderEventPayload::TextDelta(TextDeltaPayload {
+                    channel: TextChannel::Assistant,
+                    text: text.clone(),
+                });
+                if small {
+                    fixtures::provider_event(&id, i as u64 + 2, payload)
+                } else {
+                    event(&id, i as u64 + 2, payload)
+                }
+            });
+            return futures::stream::iter(std::iter::once(start).chain(deltas).map(Ok)).boxed();
+        }
         if let Some(action) = mode.strip_prefix("approve ") {
             let head = vec![
                 event(
