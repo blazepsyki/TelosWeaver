@@ -26,11 +26,11 @@ fn wired_in(home: &Path, exe: &Path) -> bool {
     servers.is_ok_and(|s| s.get(AGENT_NAME).is_some_and(|e| contains(&e.to_string(), &me(exe))))
 }
 
-pub(super) fn apply(exe: &Path, remove: bool, dry: bool) -> Result<Option<Report>> {
+pub(super) fn apply(exe: &Path, remove: bool, plan: &mut Plan) -> Result<Option<Report>> {
     if !installed() {
         return Ok(None);
     }
-    apply_in(&home(), exe, remove, dry).map(Some)
+    prepare(&home(), exe, remove, plan).map(Some)
 }
 
 /// ZCode's own file, then the `.agents` one; `true` for ZCode's own.
@@ -44,7 +44,15 @@ fn servers(v: &mut Value, native: bool) -> Result<&mut Map<String, Value>> {
     obj(mcp.entry(if native { "servers" } else { "mcpServers" }).or_insert_with(|| json!({})))
 }
 
+#[cfg(test)]
 fn apply_in(home: &Path, exe: &Path, remove: bool, dry: bool) -> Result<Report> {
+    let mut plan = Plan::open(home.join("setup"), dry)?;
+    let mut report = prepare(home, exe, remove, &mut plan)?;
+    plan.commit(&mut report)?;
+    Ok(report)
+}
+
+fn prepare(home: &Path, exe: &Path, remove: bool, plan: &mut Plan) -> Result<Report> {
     let mut r = Report { agent: "ZCode Desktop", lines: Vec::new(), notes: Vec::new() };
     let [native, fallback] = files(home);
     // Our own entry doesn't count: ZCode should go on reading `.agents` when ours is all its own file has.
@@ -61,19 +69,19 @@ fn apply_in(home: &Path, exe: &Path, remove: bool, dry: bool) -> Result<Report> 
         vec![native]
     };
     for (path, native) in targets {
-        let mut v = read_json(&path)?;
-        let servers = servers(&mut v, native)?;
-        if remove || (native && to_fallback) {
-            if servers.remove(AGENT_NAME).is_none() {
-                continue;
+        let deleting = remove || (native && to_fallback);
+        let did = json_edit(plan, &path, deleting, |edit, root| {
+            let value =
+                json!({ "type": "stdio", "command": exe, "args": ["mcp"], "env": { "TELOS_RN_AGENT": "zcode" } });
+            if native {
+                let mcp = obj(root.entry("mcp").or_insert_with(|| json!({})))?;
+                let map = obj(mcp.entry("servers").or_insert_with(|| json!({})))?;
+                edit.server(map, "mcp.servers.telos-rn", value)
+            } else {
+                json_server(edit, root, "mcpServers", value)
             }
-        } else {
-            servers.insert(
-                AGENT_NAME.into(),
-                json!({ "type": "stdio", "command": exe.display().to_string(), "args": ["mcp"], "env": { "TELOS_RN_AGENT": "zcode" } }),
-            );
-        }
-        r.lines.push(changed(&path, write_json(&path, &v, dry)?));
+        })?;
+        r.lines.push(changed(&path, did));
     }
     if r.lines.is_empty() {
         r.lines.push("no MCP server to remove".into());
@@ -145,7 +153,7 @@ mod tests {
         apply_in(&h, exe, false, false).unwrap();
         put(&fallback, r#"{"mcpServers":{"memory":{"command":"npx"}}}"#);
         apply_in(&h, exe, false, false).unwrap();
-        assert_eq!(read(&native), json!({"mcp": {"servers": {}}}));
+        assert!(!native.exists());
         assert!(read(&fallback)["mcpServers"][AGENT_NAME].is_object());
         std::fs::remove_dir_all(h).unwrap();
     }

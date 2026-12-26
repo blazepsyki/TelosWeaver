@@ -69,6 +69,8 @@ checks so removed paths are not reintroduced. Full upstream merges and the upstr
 | 28 | PH0-RN-06 | Core's mailbox `telosweaver` (provider `telosweaver`), kept for good: the sender of Core's envelopes, where agents' replies land; not announced to teammates | `src/daemon/mod.rs`, `src/daemon/rpc.rs`, `src/daemon/directory.rs` |
 | 29 | PH0-RN-06 | Fixed a Unix-only build break from PH0-RN-04: `ipc.rs` still called the removed `paths::link_legacy_socket` | `src/ipc.rs` |
 | 30 | PH0-RN-08 | Dropped upstream `tests/e2e/*.py` (relied on removed features / legacy naming); replaced by isolated Rust test suites and Core supervisor integration | `tests/e2e/*.py` (deleted), `tests/e2e/README.md` |
+| 31 | PH1-RN | 명시적으로 실행한 `setup`은 에이전트별로 충돌을 검사하고 RN 상태 폴더의 `setup/`에 소유 기록, 변경한 키와 Digest, 파일별 백업을 남깁니다. 제거할 때 소유 기록이 없는 값과 사용자가 수정한 값을 보존합니다. Claude Code의 사용자 MCP 등록도 같은 방식으로 파일에서 처리합니다. | `src/setup.rs`, `src/setup/zcode.rs` |
+| 32 | PH1-RN | 전용 RPC에서 Core 메일함과 다른 발신자를 거부합니다. 중복 전송과 DEC-07 제거 명령의 거부를 시험합니다. | `src/daemon/rpc.rs` |
 
 ## Acceptance and verification (PH0-RN-08)
 
