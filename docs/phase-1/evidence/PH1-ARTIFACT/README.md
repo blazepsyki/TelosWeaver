@@ -86,9 +86,11 @@
 |---|---|---|---|---|
 | `cargo test -p telos-core --test artifact_store --test artifact_outputs --test artifact_inputs` | 2026-12-27 | Windows 11 로컬 | 23개 통과 | 단위·통합(SQLite 실제 파일, 임시 폴더) |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 2026-12-27 | Windows 11 로컬 | 경고 없음 | 정적 검사 |
-| Linux 시험 | — | `Psyki-NAS` | 통합 때 실행(배정표 기록) | — |
+| `cargo test --workspace` | 2026-12-27 | Windows 11 로컬 | 전체 통과, 실패 0개(실환경 시험은 무시 대상) | 회귀 |
+| `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings` | 2026-12-27 | `Psyki-NAS`(Ubuntu, Linux 7.0.0-48, rustc 1.100.0) | 332개 통과, 실패 0개, 무시 50개, Clippy 경고 없음 | 회귀(Linux) |
+| `cargo test -p telos-core --test artifact_outputs symlink -- --nocapture` | 2026-12-27 | `Psyki-NAS` | 통과, 건너뜀 표시 없음(Symlink 우회 거부를 실제로 확인) | 통합 |
 
-`symlink_escaping_the_workspace_is_rejected`는 Symlink를 만들 수 있는 환경에서만 검사합니다. 만들 수 없으면 건너뛰었다고 출력하고 통과로 끝납니다. Windows(개발자 모드 꺼짐)에서는 `symlink creation not permitted; skipped`로 건너뛰었으므로 **Windows에서는 미검증**입니다. Linux 실행 결과로 확인합니다.
+`symlink_escaping_the_workspace_is_rejected`는 Symlink를 만들 수 있는 환경에서만 검사합니다. 만들 수 없으면 건너뛰었다고 출력하고 통과로 끝납니다. Windows(개발자 모드 꺼짐)에서는 `symlink creation not permitted; skipped`로 건너뛰었으므로 **Windows에서는 미검증**이며, Linux에서는 실제로 실행해 통과했습니다.
 
 ## 5. 변경 요청
 
