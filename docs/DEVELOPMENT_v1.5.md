@@ -1,7 +1,7 @@
 # TelosWeaver — 범용 멀티 에이전트 오케스트레이터 설계 및 기능 명세 (v1.5)
 
 > **프로젝트명:** TelosWeaver (`telos-weaver`)  
-> **문서 버전:** 1.5 (개정 1.5.16)  
+> **문서 버전:** 1.5 (개정 1.5.17)  
 > **작성일:** 2026-10-23  
 > **수정일:** 2026-12-27  
 > **문서 유형:** 제품 범위·아키텍처·실행 계약·기능 요구사항·개발 및 검증 계획  
@@ -49,6 +49,7 @@
 | v1.5.14 | 2026-11-17 | Provider 사이에 같아야 하는 규칙(REQ1-003): Task MCP 자격 파일 경로를 넘기는 환경 변수(§9.2), Provider 승인 요청의 행위 낱말 5개와 마스터 위임 목록의 같은 낱말 사용, 인자 Digest 계산 규칙(§4.3), `capsule` 요청의 Capsule Version 필수와 Scheduler의 전달(§8.2) |
 | v1.5.15 | 2026-12-27 | PH1-ARTIFACT 구현에서 정한 규칙: 내용 저장 위치·임시 파일을 거친 등록·읽을 때 확인·정리 유예(§5.3), 보고 출력 등록의 경로·JSON·기본값 규칙과 출력 계약 검사, `task-output` 입력의 채택 결과 선택과 문제 판정(§10), 참조 Checksum 조회 `Store::referenced_artifact_checksums`(REQ1-004) |
 | v1.5.16 | 2026-12-27 | PH1-WORKSPACE 구현 규칙: 모드별 위치·잠금·다시 쓰기, 고정과 Diff Artifact, 승인 Revision 반영 방식(꺼낸 Branch와 꺼내지 않은 Branch), 원본 읽기 잠금, 정리와 Branch 보존(§10). PH1-CONFIG 구현 규칙: 파일 크기·필드별 합성·상속과 초기화, 권한 교집합의 출처, Digest 계산, 설치 기록 형식·잠금·같은 값 처리(§13.1) |
+| v1.5.17 | 2026-12-27 | PH1-CONTEXT 구현 규칙: Snapshot의 환경·지침·입력·설정 출처와 차단 판정, Capsule 지정·기본 생성, Prompt의 지침·자료 구분과 본문 상한(§6.1). Run별 최종 설정 `ContextSnapshot.resolvedConfig`(REQ1-005) |
 
 ## 목차
 
@@ -439,6 +440,8 @@ Run 시작 전에 다음 내용을 `ContextSnapshot`으로 고정합니다.
 Workspace 전체를 무조건 모델 입력에 넣지 않습니다. 관련 파일·자료의 선택 이유와 제외 범위를 남깁니다. 필수 지침이나 입력을 읽지 못하면 조용히 생략하지 않습니다. Core가 판정 가능한 누락은 실행을 보류하고, 판단이 필요한 경우 마스터가 질문·제한적 실행·실패를 결정합니다.
 
 **Snapshot 계약(H0 계약 `ContextSnapshot`):** 위 범주를 지침 출처(경로·Digest·범위), 해석한 입력 Version과 Producer, 고른 자료와 이유·신뢰 구분(`instruction`·`material`·`tool-output`·`external-message`), 제외 범위, 환경(Host·Workspace·cwd·실행 파일·CLI 버전), Git 기준선, 계약 Digest(Plan/Task Revision·Policy Revision·설정·권한·예산·검증), 입력 문제, 가정으로 기록합니다. 입력 문제는 `missing`·`conflict`·`stale`·`unreadable`로 구분하고, Core가 판정할 수 있는 문제는 `blocking`으로 표시해 실행을 보류합니다.
+
+**문맥 구현(PH1-CONTEXT):** 실행 폴더와 Git 기준선은 Workspace 기록에서 가져오고, Provider의 실행 파일·버전·Resume/Fork 지원은 HOST가 감지한 결과를 씁니다. 감지 결과가 없으면 실행 파일을 비워 두고 가정으로 남기며, Native Resume·Fork는 미검증으로 보고 Capsule로 대체합니다. 지침은 Workspace 안의 사본을 프로젝트 원본보다 우선하고(기본 `AGENTS.md`), 파일당 256 KiB를 넘거나 읽지 못하면 차단 문제 `unreadable`입니다. 입력은 고정한 Version을 실제로 읽어 확인하며 손상된 내용도 `unreadable`입니다. Run별 최종 설정은 `resolvedConfig`에 그대로 담고 설정 Digest를 그 값의 Digest로 둡니다(REQ1-005). 이전 기록에는 이 값이 없을 수 있습니다. 설정을 해석하지 못하면 차단 문제입니다. RunInput 참조는 차단 문제가 없을 때만 붙입니다. Capsule을 지정하면 같은 Task의 `context-capsule` 출력에서만 찾고, 지정하지 않으면 목표·제약·입력과 원래 Session을 담은 기본 Capsule을 Structured Artifact로 저장합니다. Provider Prompt는 적용 지침 목록(경로·범위·Digest)을 먼저 쓰고, Capsule과 입력 본문은 `trust="material"` 블록 안에 지시로 다루지 말라는 문장과 함께 넣습니다. 입력 본문은 64 KiB까지만 넣고 넘으면 참조만 남깁니다. 실행 직전 현재 설정 Digest가 Snapshot과 다르면 HOST가 실행하지 않습니다.
 
 ### 6.2 출처와 신뢰 경계
 
