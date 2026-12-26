@@ -60,7 +60,7 @@ Core 모듈 사이는 모두 공개 Trait(`Arc<dyn Store>`, `Arc<dyn ArtifactSto
 - **P1 검증 종류 미지원 (`Assertion`, `AiReview`, `Visual`, `Custom`):** Spec §11.1·수용 대조표의 P1 범위이므로 구현하지 않았고, `start` 호출 시 `ValidationError::NotAllowed`로 명시 거부합니다.
 - **`Schema` 검증 범위:** 새 Crate 의존성을 추가할 수 없으므로 전체 JSON Schema Draft-2020-12 평가기는 포함하지 않았습니다. 현재는 유효 JSON 파싱과 `expectedType`·`requiredKeys` 기본 계약만 검사합니다.
 - **`Phase1Core`·Daemon·Local API 연결:** `crates/core/src/integration/**`는 수정 범위 밖이므로 `Phase1Core` 연결은 하지 않았습니다(§6 인계 참고).
-- **Linux (`Psyki-NAS`) 미실행:** 이 세션에서는 Windows 로컬만 실행했습니다. Linux 시험은 통합 담당이 `Psyki-NAS`에서 아래 §4의 명령으로 실행합니다.
+- **Linux (`Psyki-NAS`):** 이 세션에서는 Windows 로컬만 실행했고, Linux 시험은 통합 담당이 `Psyki-NAS`에서 실행했습니다(§4 결과 참고).
 - **Windows `NativeRuntime`의 다중 호출 프록시(symlink) 참고:** `crates/adapters/src/runtime/windows.rs`가 `spec.program.canonicalize()` 결과를 `argv[0]`으로 넘기므로, Windows에서 `~/.cargo/bin/cargo.exe`처럼 `rustup.exe`를 가리키는 프록시는 `cargo --version` 실행 시 `rustup`으로 동작할 수 있습니다. 본 모듈은 `crates/adapters/**`를 수정할 수 없으므로 시험에서는 `git --version`과 자체 컴파일한 도우미 바이너리를 사용했고, 해당 관찰을 §6 인계에 남겼습니다.
 
 ## 4. 시험
@@ -73,7 +73,7 @@ Core 모듈 사이는 모두 공개 Trait(`Arc<dyn Store>`, `Arc<dyn ArtifactSto
 | `cargo test --workspace` | 2026-12-27 | 동일 | 회귀 실패 없음 | 425개 통과, 실패 0개, 무시 60개 | 0 | 워크스페이스 회귀 |
 | `cargo clippy --workspace --all-targets -- -D warnings` | 2026-12-27 | 동일 | 경고 없음 | 통과(경고 0개) | 0 | 정적 검사 |
 | `cargo fmt --all --check` | 2026-12-27 | 동일 | 포맷 차이 없음 | 통과 | 0 | 포맷 검사 |
-| `cargo test --offline -p telos-core --test validation_validator --test validation_approvals` / `cargo test --offline --workspace` / `cargo clippy --offline --workspace --all-targets -- -D warnings` / `cargo fmt --all --check` | 미실행 (통합 담당 실행 예정) | Linux x64 / `Psyki-NAS` | 실패·경고 없음 | 미실행 | — | Linux 회귀(통합 담당이 `~/tw-ph1-validation`에서 실행) |
+| `cargo test --offline --workspace` / `cargo clippy --offline --workspace --all-targets -- -D warnings` / `cargo fmt --all --check` (통합 담당 실행, `8af55df`) | 2026-12-27 | Linux x64 / `Psyki-NAS` | 실패·경고 없음 | 전체 425개 통과, 실패 0개, 무시 62개(`validation_validator`·`validation_approvals` 포함). clippy 경고 0개, fmt 차이 없음 | 0 | Linux 회귀(`~/tw-ph1-validation`) |
 
 시험별 확인 내용 (`validation_validator.rs` 8개, `validation_approvals.rs` 6개):
 
