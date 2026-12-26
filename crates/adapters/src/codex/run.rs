@@ -19,7 +19,7 @@ use std::{
     },
     time::Duration,
 };
-use telos_schema::*;
+use telos_schema::{approval_actions as actions, *};
 use tokio::sync::watch;
 
 struct State {
@@ -210,7 +210,10 @@ impl RunEntry {
                 })
             };
         }
-        if self.state.lock().unwrap().finished || self.generation_done.load(Ordering::Acquire) {
+        if self.cancelled.load(Ordering::Acquire)
+            || self.state.lock().unwrap().finished
+            || self.generation_done.load(Ordering::Acquire)
+        {
             return Err(error(
                 FailureKind::Configuration,
                 "Codex turn is no longer active",
@@ -252,6 +255,12 @@ impl RunEntry {
                 })
             };
         }
+        if self.cancelled.load(Ordering::Acquire) || self.generation_done.load(Ordering::Acquire) {
+            return Err(error(
+                FailureKind::Configuration,
+                "Codex approval is no longer active",
+            ));
+        }
         let approval = self
             .approvals
             .lock()
@@ -281,6 +290,11 @@ impl RunEntry {
             .get("id")
             .cloned()
             .ok_or_else(|| error(FailureKind::ProtocolParse, "missing server request ID"))?;
+        // SB-09: surface unsupported request methods during live tests, never log their arguments.
+        #[cfg(test)]
+        if let Some(method) = message["method"].as_str() {
+            eprintln!("Codex RPC request method={method:?}");
+        }
         let params = &message["params"];
         if params.get("threadId").and_then(Value::as_str)
             != self.started.native_session_id.as_deref()
@@ -291,17 +305,44 @@ impl RunEntry {
         }
         let method = message.get("method").and_then(Value::as_str).unwrap_or("");
         let name = match method {
-            "item/commandExecution/requestApproval" => "command_execution",
-            "item/fileChange/requestApproval" => "file_change",
-            "item/permissions/requestApproval" => "permissions",
+            "item/commandExecution/requestApproval" => actions::COMMAND_EXECUTION,
+            "item/fileChange/requestApproval" => actions::FILE_CHANGE,
+            "item/permissions/requestApproval" => actions::PERMISSIONS,
             _ => return self.rpc.reject(id).await,
         };
         let item_id = params
             .get("itemId")
             .and_then(Value::as_str)
+            .filter(|id| !id.is_empty())
             .ok_or_else(|| error(FailureKind::ProtocolParse, "missing approval item ID"))?
             .to_owned();
-        let answerable = name != "permissions"
+        // Spec §11.2, REQ1-003: bind native params (including cwd), or the actual
+        // patch array when Codex sends it separately from the file approval.
+        let change = if name == actions::FILE_CHANGE {
+            super::protocol::file_change(&params["changes"])
+                .or_else(|| mapper.file_change(&item_id).cloned())
+        } else {
+            None
+        };
+        let target = match name {
+            actions::COMMAND_EXECUTION => params["command"]
+                .as_str()
+                .or_else(|| params.pointer("/networkApprovalContext/host")?.as_str()),
+            actions::FILE_CHANGE => change
+                .as_ref()
+                .map(|(paths, _)| paths.as_str())
+                .or_else(|| params["grantRoot"].as_str()),
+            _ => params
+                .pointer("/permissions/fileSystem/write/0")
+                .and_then(Value::as_str)
+                .or_else(|| params.pointer("/permissions/fileSystem/read/0")?.as_str())
+                .or_else(|| params["cwd"].as_str()),
+        }
+        .filter(|target| !target.trim().is_empty());
+        let answerable = name != actions::PERMISSIONS
+            && target.is_some()
+            && (name != actions::FILE_CHANGE || change.is_some())
+            && !self.cancelled.load(Ordering::Acquire)
             && self.launch.approvals == CodexApprovals::Prompt
             && params
                 .get("networkApprovalContext")
@@ -332,9 +373,8 @@ impl RunEntry {
                 action: name.into(),
                 summary: "Codex requested permission for a tool operation".into(),
                 answerable,
-                // Phase 1 H0: 대상·인자 Digest는 PH1-CODEX가 채웁니다.
-                target: None,
-                args_digest: None,
+                target: Some(target.unwrap_or(&item_id).to_owned()),
+                args_digest: Some(change.map_or_else(|| args_digest(params), |(_, digest)| digest)),
             })
             .into(),
             false,
@@ -348,7 +388,7 @@ impl RunEntry {
             self.rpc
                 .respond(
                     id,
-                    if name == "permissions" {
+                    if name == actions::PERMISSIONS {
                         json!({"permissions":{},"scope":"turn"})
                     } else {
                         json!({"decision":"decline"})
@@ -426,10 +466,10 @@ impl RunEntry {
                 break;
             }
             if mapper.finished {
-                self.generation_done.store(true, Ordering::Release);
                 break;
             }
         }
+        self.generation_done.store(true, Ordering::Release);
         // Capture a bounded tail of usage without allowing another Turn into this Run.
         if mapper.finished && failure.is_none() {
             for _ in 0..16 {

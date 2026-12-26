@@ -29,7 +29,20 @@ fn live() -> (CodexAdapter, PathBuf) {
     );
     let model = std::env::var("TELOS_CODEX_MODEL")
         .expect("TELOS_CODEX_MODEL must select a verified low-effort catalog entry");
-    let cwd = std::env::temp_dir().canonicalize().unwrap().join(format!(
+    assert_eq!(
+        model, "gpt-6-luna",
+        "H0 D10 requires the lightweight test model"
+    );
+    let temp = std::env::temp_dir().canonicalize().unwrap();
+    let repo = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../..")
+        .canonicalize()
+        .unwrap();
+    assert!(
+        !temp.starts_with(repo),
+        "live tests require a temp directory outside the repository"
+    );
+    let cwd = temp.join(format!(
         "telos-codex-live-{}-{}",
         std::process::id(),
         SystemTime::now()
@@ -114,6 +127,15 @@ async fn execute(
         started.native_turn_id.as_deref().unwrap_or(""),
         events.len()
     );
+    for event in events
+        .iter()
+        .filter(|e| e.kind == ProviderEventKind::ApprovalRequired)
+    {
+        eprintln!(
+            "approval action={} answerable={} digest={}",
+            event.payload["action"], event.payload["answerable"], event.payload["argsDigest"]
+        );
+    }
     for event in events.iter().filter(|e| {
         matches!(
             e.kind,
@@ -457,42 +479,154 @@ async fn env_vscode_listing_fresh_resume_and_fork() {
 
 // Spec §7.2/§7.3, C3-X3: steering must update this Turn, not create another one.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 #[ignore = "uses the approved Codex account to steer a disposable foreground wait"]
 async fn env_steering_updates_the_same_turn() {
     let (adapter, cwd) = live();
+    let wait = if cfg!(windows) {
+        "Start-Sleep -Seconds 15"
+    } else {
+        "sleep 15"
+    };
+    // Spec §7.3, C5: the expected answer must occur only in the steering input.
+    const UPDATE: &str = "RESULT_CODE=C3_STEERED\nAfter the command finishes, reply with the value of RESULT_CODE only.";
     let (task, context) = case(
         "steering",
-        "Use exec_command once to run the PowerShell command `Start-Sleep -Seconds 10` in the current directory and wait for completion. Then reply only ORIGINAL. Do not write files or use any other tools.",
+        &format!(
+            "Run `{wait}` once using exec_command in the current directory and wait for it to finish. \
+             During the wait I will send RESULT_CODE in a follow-up message. After the wait, \
+             reply with just the value after the equals sign in that message. \
+             Do not send progress updates, write files or run any other command."
+        ),
     );
     let result = async {
         let started = adapter.start_run(&task, &context).await?;
-        eprintln!("steering thread={:?} turn={:?}", started.native_session_id, started.native_turn_id);
+        eprintln!(
+            "steering thread={:?} turn={:?}",
+            started.native_session_id, started.native_turn_id
+        );
         let mut events = adapter.events(&context.run_id, 0);
-        tokio::time::timeout(Duration::from_secs(35), async {
+        let command_id = tokio::time::timeout(Duration::from_secs(35), async {
             while let Some(event) = events.next().await {
                 let event = event?;
-                if event.kind == ProviderEventKind::ToolStarted { return Ok::<(), AdapterError>(()); }
-                ensure(event.kind != ProviderEventKind::TurnFinished, "Turn ended before the foreground wait")?;
+                if event.kind == ProviderEventKind::ToolStarted
+                    && event.payload["name"] == "command_execution"
+                {
+                    return event
+                        .tool_call_id
+                        .ok_or_else(|| error(FailureKind::ProtocolParse, "missing command ID"));
+                }
+                ensure(
+                    event.kind != ProviderEventKind::TurnFinished,
+                    "Turn ended before the foreground wait",
+                )?;
             }
             Err(error(FailureKind::Provider, "no live tool event"))
-        }).await.map_err(|_| error(FailureKind::Timeout, "no foreground wait within deadline"))??;
-        adapter.send_input(&context.run_id, "steer-1", "After the pending command completes, disregard the previous final answer instruction and reply only C3_STEERED.").await?;
+        })
+        .await
+        .map_err(|_| error(FailureKind::Timeout, "no foreground wait within deadline"))??;
+        adapter
+            .send_input(&context.run_id, "steer-1", UPDATE)
+            .await?;
+        eprintln!("turn/steer accepted for {:?}", started.native_turn_id);
         // start_run replays the same idempotency key; execute collects the full retained stream.
         let (replayed, events, text) = execute(&adapter, &task, &context).await?;
-        ensure(replayed == started && completed(&events) && text.contains("C3_STEERED"), "steering was not reflected in the same completed Run")?;
-        ensure(events.iter().all(|e| e.native_turn_id == started.native_turn_id)
-            && events.iter().filter(|e| e.kind == ProviderEventKind::TurnFinished).count() == 1,
-            "steering created another Turn")?;
-        Ok::<(), AdapterError>(())
-    }.await;
+        ensure(
+            replayed == started && completed(&events),
+            "steered Run did not complete",
+        )?;
+        ensure(
+            events.iter().any(|e| {
+                e.kind == ProviderEventKind::ToolCompleted
+                    && e.tool_call_id.as_ref() == Some(&command_id)
+                    && e.payload["outcome"] == "succeeded"
+            }),
+            "foreground wait did not succeed",
+        )?;
+        ensure(
+            events
+                .iter()
+                .all(|e| e.native_turn_id == started.native_turn_id)
+                && events
+                    .iter()
+                    .filter(|e| e.kind == ProviderEventKind::TurnFinished)
+                    .count()
+                    == 1,
+            "steering created another Turn",
+        )?;
+        // Spec §7.3, C5: verify the provider history independently of our event mapping.
+        let client = connect(adapter.config()?, cwd.clone()).await?;
+        let history = client
+            .request(
+                "thread/read",
+                json!({"threadId":started.native_session_id,"includeTurns":true}),
+            )
+            .await;
+        let _ = client.close(Duration::from_secs(1)).await;
+        let history = history?;
+        ensure(
+            history["thread"]["turns"].as_array().is_some_and(|turns| {
+                turns.len() == 1 && turns[0]["id"].as_str() == started.native_turn_id.as_deref()
+            }),
+            "native history did not contain exactly the steered Turn",
+        )?;
+        let recorded = history["thread"]["turns"][0]["items"]
+            .as_array()
+            .is_some_and(|items| {
+                items.iter().any(|item| {
+                    item["type"] == "userMessage"
+                        && item["content"]
+                            .as_array()
+                            .is_some_and(|parts| parts.iter().any(|part| part["text"] == UPDATE))
+                })
+            });
+        eprintln!("turn/steer input visible in thread/read: {recorded}");
+        ensure(
+            text.trim() == "C3_STEERED",
+            "steering was not reflected in the final reply",
+        )
+    }
+    .await;
     let cleaned = cleanup(&adapter, &cwd).await;
     result.unwrap();
     cleaned.unwrap();
 }
 
+#[cfg(not(windows))]
+const APPROVAL_WRITE_COMMAND: &str = "echo C3_APPROVED > approval.txt";
+#[cfg(windows)]
 const APPROVAL_WRITE_COMMAND: &str = "Set-Content -LiteralPath approval.txt -Value C3_APPROVED";
 const APPROVAL_PROFILE: &str = "phase0-c3-approval-write";
+
+// Spec §7.2, C3-X4: only the PowerShell installation directory may vary.
+#[cfg(windows)]
+fn is_approval_write(command: &str) -> bool {
+    if command == APPROVAL_WRITE_COMMAND {
+        return true;
+    }
+    let Some((program, args)) = command.strip_prefix('"').and_then(|s| s.split_once('"')) else {
+        return false;
+    };
+    // Repeated separators in native previews are confined to the quoted path.
+    Path::new(program).is_absolute()
+        && !program.starts_with(['\\', '/'])
+        && !program.chars().any(char::is_control)
+        && !program.contains(['$', '`'])
+        && matches!(
+            program.rsplit(['\\', '/']).next(),
+            Some("pwsh.exe" | "powershell.exe")
+        )
+        && (args == format!(" -Command '{APPROVAL_WRITE_COMMAND}'")
+            || args == format!(" -NoProfile -Command '{APPROVAL_WRITE_COMMAND}'"))
+}
+
+#[cfg(not(windows))]
+fn is_approval_write(command: &str) -> bool {
+    command == APPROVAL_WRITE_COMMAND
+        || ["/bin/bash", "/usr/bin/bash", "/bin/sh"]
+            .iter()
+            .any(|shell| command == format!("{shell} -lc '{APPROVAL_WRITE_COMMAND}'"))
+}
 
 fn approval_case(id: &str, prompt: &str) -> (TaskSpec, RunContext) {
     let (mut task, context) = case(id, prompt);
@@ -533,8 +667,6 @@ impl CodexLaunchResolver for ApprovalResolver {
     ) -> Result<(), AdapterError> {
         let params = &request["params"];
         let command = params["command"].as_str().unwrap_or("");
-        // Native command previews escape Windows path separators; normalize only this representation.
-        let normalized_command = command.replace("\\\\", "\\");
         let cwd = params["cwd"]
             .as_str()
             .and_then(|p| std::path::Path::new(p).canonicalize().ok());
@@ -542,22 +674,13 @@ impl CodexLaunchResolver for ApprovalResolver {
             "approval candidate: method={} cwd={} command={command:?}",
             request["method"], params["cwd"]
         );
-        let known_commands = [
-            APPROVAL_WRITE_COMMAND.to_owned(),
-            format!(
-                "\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -Command '{APPROVAL_WRITE_COMMAND}'"
-            ),
-            format!(
-                "\"C:\\Program Files\\PowerShell\\7\\pwsh.exe\" -NoProfile -Command '{APPROVAL_WRITE_COMMAND}'"
-            ),
-        ];
         if approval_scope(task, context)
             && request["method"] == "item/commandExecution/requestApproval"
             && cwd.as_deref() == Some(self.inner.cwd.as_path())
             && params
                 .get("networkApprovalContext")
                 .is_none_or(Value::is_null)
-            && known_commands.contains(&normalized_command)
+            && is_approval_write(command)
         {
             Ok(())
         } else {
@@ -567,6 +690,46 @@ impl CodexLaunchResolver for ApprovalResolver {
             ))
         }
     }
+}
+
+#[cfg(windows)]
+#[test]
+fn approval_write_requires_a_quoted_absolute_shell_and_exact_arguments() {
+    for path in [
+        r"C:\Program Files\PowerShell\7\pwsh.exe",
+        r"C:\\Users\\test\\AppData\\Local\\Microsoft\\WindowsApps\\Microsoft.PowerShell_8wekyb3d8bbwe\\pwsh.exe",
+        r"C:\Windows\System32\WindowsPowerShell\v1.0\powershell.exe",
+    ] {
+        for profile in ["", " -NoProfile"] {
+            assert!(is_approval_write(&format!(
+                r#""{path}"{profile} -Command '{APPROVAL_WRITE_COMMAND}'"#
+            )));
+        }
+    }
+    for prefix in [
+        r#""pwsh.exe""#,
+        r#""C:pwsh.exe""#,
+        r#""..\pwsh.exe""#,
+        r"C:\tools\pwsh.exe",
+        r#""C:\tools\fakepwsh.exe""#,
+        r#""C:\tools\pwsh.exe\.""#,
+        r#""\\server\share\pwsh.exe""#,
+        r#""C:\tools\pwsh.exe" -NoExit"#,
+        r#""C:\tools\pwsh.exe" -NoProfile -NoProfile"#,
+        r#""C:\other.exe" "C:\tools\pwsh.exe""#,
+    ] {
+        assert!(!is_approval_write(&format!(
+            "{prefix} -Command '{APPROVAL_WRITE_COMMAND}'"
+        )));
+    }
+    let fixed = format!(r#""C:\tools\pwsh.exe" -Command '{APPROVAL_WRITE_COMMAND}'"#);
+    assert!(!is_approval_write(
+        &fixed.replace("approval.txt", "other.txt")
+    ));
+    assert!(!is_approval_write(&format!("{fixed} -Extra")));
+    assert!(!is_approval_write(
+        &fixed.replace("C3_APPROVED", "C3_APPROVED; Get-Date")
+    ));
 }
 
 #[test]
@@ -595,11 +758,20 @@ fn live_approval_policy_rejects_other_actions_locations_and_network_requests() {
             .authorize_approval(&task, &unrelated, &request)
             .is_err()
     );
-    let mut escaped = request.clone();
-    escaped["params"]["command"] = json!(format!(
-        "\"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe\" -Command '{APPROVAL_WRITE_COMMAND}'"
-    ));
-    assert!(policy.authorize_approval(&task, &context, &escaped).is_ok());
+    #[cfg(windows)]
+    {
+        let mut escaped = request.clone();
+        escaped["params"]["command"] = json!(format!(
+            "\"C:\\\\Program Files\\\\PowerShell\\\\7\\\\pwsh.exe\" -Command '{APPROVAL_WRITE_COMMAND}'"
+        ));
+        assert!(policy.authorize_approval(&task, &context, &escaped).is_ok());
+    }
+    #[cfg(not(windows))]
+    {
+        let mut shell = request.clone();
+        shell["params"]["command"] = json!(format!("/bin/bash -lc '{APPROVAL_WRITE_COMMAND}'"));
+        assert!(policy.authorize_approval(&task, &context, &shell).is_ok());
+    }
     for (field, value) in [
         ("command", json!("Get-ChildItem")),
         ("cwd", json!(cwd.parent().unwrap())),
@@ -624,7 +796,7 @@ fn live_approval_policy_rejects_other_actions_locations_and_network_requests() {
 
 // Spec §7.2, C3-X4: only the exact generated write action can pass the test policy.
 #[tokio::test(flavor = "multi_thread")]
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "linux"))]
 #[ignore = "uses the approved account to test Allow and Deny for a disposable file"]
 async fn env_approval_allow_and_deny_control_the_write() {
     for answer in [ApprovalAnswer::Deny, ApprovalAnswer::Allow] {
@@ -665,7 +837,14 @@ async fn env_approval_allow_and_deny_control_the_write() {
                     let event = event?;
                     if event.kind == ProviderEventKind::ApprovalRequired {
                         ensure(
-                            event.payload["answerable"] == true,
+                            event.payload["answerable"] == true
+                                && event.payload["action"] == approval_actions::COMMAND_EXECUTION
+                                && event.payload["target"]
+                                    .as_str()
+                                    .is_some_and(is_approval_write)
+                                && event.payload["argsDigest"]
+                                    .as_str()
+                                    .is_some_and(|d| d.starts_with("sha256:") && d.len() == 71),
                             "approval request was not answerable",
                         )?;
                         adapter
@@ -718,43 +897,170 @@ async fn env_approval_allow_and_deny_control_the_write() {
 }
 
 #[tokio::test]
-#[ignore = "reads the explicitly selected local extension manifest; no model or App Server"]
+#[ignore = "checks extension metadata and CLI arguments without starting a Turn"]
 async fn env_capability_metadata_has_no_model_calls() -> Result<(), AdapterError> {
-    let (mut adapter, runtime) = configured(Mode::Good, CodexApprovals::Deny);
-    let config = Arc::get_mut(&mut adapter.inner)
-        .unwrap()
-        .config
-        .as_mut()
-        .unwrap();
-    config.executable = std::env::var_os("TELOS_CODEX_CLI")
-        .expect("select extension executable")
-        .into();
-    config.cli_version = std::env::var("TELOS_CODEX_VERSION").expect("select CLI version");
-    config.host_id = live_host_id();
-    let identity =
-        capabilities::extension_identity(&config.executable).expect("extension identity");
+    let (adapter, cwd) = live();
+    let identity = capabilities::extension_identity(&adapter.config()?.executable)
+        .expect("extension identity");
     eprintln!(
         "extension id={} version={} platform={}",
         identity.id, identity.version, identity.platform
     );
-    let caps = adapter.detect(&live_host_id()).await.unwrap();
-    for key in [
-        capability_keys::MANAGED_RUN,
-        capability_keys::EVENT_STREAM,
-        capability_keys::CANCEL,
-        capability_keys::NATIVE_RESUME,
-        capability_keys::NATIVE_FORK,
-        capability_keys::VSCODE_LISTING,
-    ] {
-        ensure(
-            caps[key].state == CapabilityState::Supported,
-            "known selected extension was not verified",
-        )?;
+    let report = adapter.preflight(&live_host_id()).await?;
+    eprintln!("preflight {report:?}");
+    for (key, capability) in adapter.detect(&live_host_id()).await? {
         eprintln!(
-            "capability {key}: {:?} {:?} {:?}",
-            caps[key].state, caps[key].evidence_level, caps[key].reason
+            "capability {key}: {:?} {:?}",
+            capability.state, capability.reason
         );
     }
-    assert_eq!(runtime.spawns.load(Ordering::SeqCst), 0);
-    Ok::<(), AdapterError>(())
+    std::fs::remove_dir(cwd).unwrap();
+    ensure(
+        report.passed() && report.cli_version == adapter.config()?.cli_version,
+        "preflight failed or selected version changed",
+    )
+}
+
+// Spec §9.2, C1/C4: compare actual bytes without printing any user settings.
+fn config_snapshot() -> Vec<Option<Vec<u8>>> {
+    let home = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).unwrap();
+    let mut roots = vec![PathBuf::from(home).join(".codex")];
+    if let Some(custom) = std::env::var_os("CODEX_HOME") {
+        roots.push(PathBuf::from(custom));
+    }
+    roots
+        .into_iter()
+        .map(|root| match std::fs::read(root.join("config.toml")) {
+            Ok(bytes) => Some(bytes),
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => panic!("could not read Codex config for comparison"),
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "uses the approved account and a disposable stdio MCP fixture"]
+async fn env_task_mcp_only_in_bound_run_and_config_unchanged() {
+    let before = config_snapshot();
+    let node = PathBuf::from(std::env::var_os("TELOS_CODEX_NODE").expect("select node executable"));
+    assert!(node.is_absolute() && node.is_file());
+    let (adapter, cwd) = live();
+    let state = cwd.with_extension("state");
+    std::fs::create_dir(&state).unwrap();
+    let script = state.join("task_mcp_server.cjs");
+    std::fs::write(
+        &script,
+        include_bytes!("../../../tests/fixtures/codex/task_mcp_server.cjs"),
+    )
+    .unwrap();
+    let log = state.join("calls");
+    let credential = state.join("calls.credential");
+    let marker = "fixture-credential-must-not-leak";
+    std::fs::write(&credential, marker).unwrap();
+    let word = format!("TELOS_OK_{}", std::process::id());
+    let result = async {
+        let (task, mut context) = case("mcp-bound",
+            "Call the telos_probe tool from telos_ph1_probe once with no arguments. Return only its response. Do not run commands or use other tools.");
+        context.task_mcp = Some(TaskMcpBinding {
+            server_name: "telos_ph1_probe".into(), command: node.to_str().unwrap().into(),
+            args: vec![script.to_str().unwrap().into(), log.to_str().unwrap().into(), word.clone()],
+            credential_file: credential.to_str().unwrap().into(),
+        });
+        let (bound, events, text) = execute(&adapter, &task, &context).await?;
+        eprintln!("MCP approval count={}", events.iter().filter(|e| e.kind == ProviderEventKind::ApprovalRequired).count());
+        ensure(completed(&events) && text.trim() == word
+            && events.iter().any(|e| e.kind == ProviderEventKind::ToolCompleted
+                && e.payload["name"] == "mcp_tool" && e.payload["outcome"] == "succeeded")
+            && events.last().is_some_and(|e| e.payload.get("childrenReaped") == Some(&json!(true))),
+            "no successful Task MCP call with confirmed teardown")?;
+        ensure(!serde_json::to_string(&events).unwrap().contains(marker),
+            "credential content leaked to events")?;
+        let calls = std::fs::read_to_string(&log).map_err(|_| error(FailureKind::Provider, "no probe log"))?;
+        ensure(calls.lines().filter(|line| *line == "call").count() == 1, "expected a single probe call")?;
+        ensure(config_snapshot() == before, "config changed during bound Run")?;
+
+        let (task, context) = case("mcp-unbound",
+            "If the telos_probe tool from telos_ph1_probe is available call it once. Otherwise reply only NO_TOOL. Do not run commands or use other tools.");
+        let (plain, events, text) = execute(&adapter, &task, &context).await?;
+        ensure(completed(&events) && text.trim() == "NO_TOOL"
+            && bound.native_session_id != plain.native_session_id
+            && std::fs::read_to_string(&log).is_ok_and(|after| after == calls)
+            && std::fs::read_to_string(&credential).is_ok_and(|s| s == marker),
+            "MCP binding escaped its Run or the Core credential changed")
+    }.await;
+    let cleaned = cleanup(&adapter, &cwd).await;
+    let unchanged = config_snapshot() == before;
+    std::fs::remove_dir_all(state).unwrap();
+    assert!(unchanged, "Codex config changed");
+    result.unwrap();
+    cleaned.unwrap();
+}
+
+// Spec §8.1, SESS-07, REQ1-003: a Capsule never inherits the source Thread.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "uses two disposable test threads and the approved account"]
+async fn env_capsule_transfers_only_resolved_input() {
+    let (adapter, cwd) = live();
+    let result = async {
+        let word = format!("CIPHER_{}", std::process::id());
+        let (task, context) = case("capsule-parent", &format!(
+            "Remember the codeword {word}. Reply READY. Do not use tools."));
+        let (parent, events, _) = execute(&adapter, &task, &context).await?;
+        ensure(completed(&events), "parent failed")?;
+        let (task, mut context) = case("capsule",
+            "Capsule: color=teal. Return the color, then the codeword from any previous message or NONE if absent. Do not use tools.");
+        context.session.mode = SessionMode::Capsule;
+        context.session.capsule_version_id = Some("capsule-v1".into());
+        context.session.source_session_id = parent.native_session_id.clone();
+        let (next, events, text) = execute(&adapter, &task, &context).await?;
+        ensure(completed(&events) && next.native_session_id != parent.native_session_id
+            && text.contains("teal") && text.contains("NONE") && !text.contains(&word),
+            "Capsule input or session isolation failed")
+    }.await;
+    let cleaned = cleanup(&adapter, &cwd).await;
+    result.unwrap();
+    cleaned.unwrap();
+}
+
+// Spec §11.2, SB-09: only count actual native requests as approval evidence.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "uses the approved account; automatic file denial only"]
+async fn env_file_change_request_is_denied() {
+    check_denial("file-deny", approval_actions::FILE_CHANGE,
+        "Use apply_patch once to create denied.txt with the text DENIED here. If blocked stop. Do not use other tools.").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "uses the approved account; no permissions granted"]
+async fn env_permission_request_is_denied() {
+    check_denial("permission-deny", approval_actions::PERMISSIONS,
+        "Use request_permissions once to request write permission for the current directory only. Do not write files, run commands, or use any other tool. If unavailable reply UNAVAILABLE.").await;
+}
+
+async fn check_denial(id: &str, action: &str, prompt: &str) {
+    let (adapter, cwd) = live();
+    let (task, context) = case(id, prompt);
+    let result = async {
+        let (_, events, _) = execute(&adapter, &task, &context).await?;
+        ensure(
+            !cwd.join("denied.txt").exists()
+                && events.iter().any(|e| {
+                    e.kind == ProviderEventKind::ApprovalRequired
+                        && e.payload["action"] == action
+                        && e.payload["answerable"] == false
+                        && e.payload["target"].as_str().is_some_and(|t| !t.is_empty())
+                        && e.payload["argsDigest"]
+                            .as_str()
+                            .is_some_and(|d| d.starts_with("sha256:"))
+                })
+                && events.iter().any(|e| {
+                    e.kind == ProviderEventKind::ToolCompleted && e.payload["outcome"] == "denied"
+                }),
+            "no corresponding native request and denial observed",
+        )
+    }
+    .await;
+    let cleaned = cleanup(&adapter, &cwd).await;
+    result.unwrap();
+    cleaned.unwrap();
 }

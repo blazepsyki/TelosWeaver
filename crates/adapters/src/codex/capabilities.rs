@@ -1,14 +1,75 @@
 //! Version/Host evidence for Capability reporting (Spec §7.1, C3-X1/X2/X5).
-use super::{CodexConfig, CodexVscodeListing, timestamp};
+use super::CodexVscodeListing;
 use std::{collections::HashMap, io::Read, path::Path};
-use telos_schema::{Capability, CapabilityState, EvidenceLevel, capability_keys as keys};
+use telos_schema::{
+    Capability, CapabilityEvidence, CapabilityState, EvidenceLevel, PreflightCheck,
+    PreflightReport, capability_keys as keys, judge,
+};
 
 const CLI: &str = "codex-cli 0.164.0-alpha.11.1";
 const EXTENSION: &str = "26.1021.22027";
-const BASIC_VERIFIED: &[(&str, &str)] = &[("win32-x64", CLI), ("linux-x64", CLI)];
-// Add only after the corresponding live control experiment has passed.
-const STEERING_VERIFIED: &[(&str, &str)] = &[("win32-x64", CLI)];
-const APPROVAL_VERIFIED: &[(&str, &str)] = &[("win32-x64", CLI)];
+/// Phase 0 environment evidence only. See Spec §7.1, REQ-024 and H0 D11/D14.
+pub fn builtin_evidence() -> Vec<CapabilityEvidence> {
+    let mut evidence = Vec::new();
+    for (host, platform) in [("windows-local", "win32-x64"), ("psyki-nas", "linux-x64")] {
+        let mut record = |key: &str, test: &str, date: &str, doc: &str| {
+            evidence.push(CapabilityEvidence {
+                key: key.into(),
+                provider: super::PROVIDER_ID.into(),
+                host_id: host.into(),
+                platform: platform.into(),
+                cli_version: CLI.into(),
+                extension_version: Some(EXTENSION.into()),
+                test: test.into(),
+                passed: true,
+                checked_at: format!("{date}T00:00:00Z"),
+                evidence_ref: format!("docs/phase-0/evidence/PH0-CODEX/{doc}.md"),
+            });
+        };
+        let windows = platform == "win32-x64";
+        for (key, test) in [
+            (keys::MANAGED_RUN, "env_managed_smoke"),
+            (keys::EVENT_STREAM, "env_managed_smoke"),
+            (keys::CANCEL, "env_cancel"),
+            (keys::NATIVE_RESUME, "env_resume_fork"),
+            (keys::NATIVE_FORK, "env_resume_fork"),
+        ] {
+            if windows {
+                record(key, test, "2026-10-24", "README");
+            } else {
+                record(key, test, "2026-10-25", "LINUX");
+            }
+        }
+        if windows {
+            record(
+                keys::VSCODE_LISTING,
+                "env_vscode_listing_fresh_resume_and_fork",
+                "2026-10-25",
+                "VSCODE_LISTING",
+            );
+            record(
+                keys::SEND_INPUT,
+                "env_steering_updates_the_same_turn",
+                "2026-10-26",
+                "CAPABILITY",
+            );
+            record(
+                keys::ANSWER_APPROVAL,
+                "env_approval_allow_and_deny_control_the_write",
+                "2026-10-26",
+                "CAPABILITY",
+            );
+        } else {
+            record(
+                keys::VSCODE_LISTING,
+                "default DB listing",
+                "2026-10-26",
+                "CAPABILITY",
+            );
+        }
+    }
+    evidence
+}
 
 #[derive(Debug, Clone)]
 pub(super) struct ExtensionIdentity {
@@ -46,70 +107,90 @@ pub(super) fn extension_identity(executable: &Path) -> Option<ExtensionIdentity>
     None
 }
 
-fn recorded(table: &[(&str, &str)], platform: &str, version: &str) -> bool {
-    table.contains(&(platform, version))
-}
-
 pub(super) fn report(
-    config: &CodexConfig,
-    host: &str,
-    platform: &str,
-    listing: CodexVscodeListing,
-) -> HashMap<String, Capability> {
-    let extension = extension_identity(&config.executable);
-    with_evidence(config, host, platform, listing, extension.as_ref())
-}
-
-pub(super) fn with_evidence(
-    config: &CodexConfig,
-    host: &str,
+    evidence: &[CapabilityEvidence],
+    preflight: &PreflightReport,
     platform: &str,
     listing: CodexVscodeListing,
     extension: Option<&ExtensionIdentity>,
 ) -> HashMap<String, Capability> {
     let mut capabilities = HashMap::new();
+    let host = &preflight.host_id;
+    let current = &preflight.cli_version;
+    let identified = preflight
+        .results
+        .iter()
+        .any(|result| result.check == PreflightCheck::VersionOutput && result.passed);
     for &key in keys::ALL {
-        let verified = match key {
-            keys::SEND_INPUT => recorded(STEERING_VERIFIED, platform, &config.cli_version),
-            keys::ANSWER_APPROVAL => recorded(APPROVAL_VERIFIED, platform, &config.cli_version),
-            keys::VSCODE_LISTING => {
-                recorded(BASIC_VERIFIED, platform, &config.cli_version)
-                    && extension.is_some_and(|e| {
-                        e.id == "openai.chatgpt" && e.version == EXTENSION && e.platform == platform
-                    })
-            }
-            keys::MANAGED_RUN
-            | keys::EVENT_STREAM
-            | keys::CANCEL
-            | keys::NATIVE_RESUME
-            | keys::NATIVE_FORK => recorded(BASIC_VERIFIED, platform, &config.cli_version),
-            _ => false,
-        };
-        let state = if key == keys::VSCODE_LISTING && listing == CodexVscodeListing::Hidden {
+        let passed: Vec<_> = evidence
+            .iter()
+            .filter(|e| {
+                identified
+                    && e.passed
+                    && e.provider == super::PROVIDER_ID
+                    && e.key == key
+                    && e.host_id == *host
+                    && e.platform == platform
+                    && !e.cli_version.is_empty()
+                    && (key != keys::VSCODE_LISTING
+                        || extension.is_some_and(|ext| {
+                            ext.id == "openai.chatgpt"
+                                && ext.platform == platform
+                                && Some(&ext.version) == e.extension_version.as_ref()
+                        }))
+            })
+            .map(|e| e.cli_version.as_str())
+            .collect();
+        let hidden = key == keys::VSCODE_LISTING && listing == CodexVscodeListing::Hidden;
+        let state = if hidden {
             CapabilityState::Unsupported
-        } else if verified {
-            CapabilityState::Supported
         } else {
-            CapabilityState::Unverified
+            judge(&passed, current, Some(preflight))
         };
-        let reason = match key {
-            keys::VSCODE_LISTING if listing == CodexVscodeListing::Hidden => "hidden creation has no verified native mechanism and is rejected; threadSource does not provide a hidden source".into(),
-            keys::VSCODE_LISTING if verified && platform == "win32-x64" => "Windows x64 extension 26.1021.22027 / CLI 0.164.0-alpha.11.1: default DB listing passed; UI listing/opening user-confirmed on 2026-10-25; live refresh unverified".into(),
-            keys::VSCODE_LISTING if verified => "Linux x64 extension 26.1021.22027 / CLI 0.164.0-alpha.11.1: default DB listing passed on psyki-nas; UI listing/opening and live refresh unverified".into(),
-            keys::VSCODE_LISTING => "this platform/CLI/extension identity combination has not been verified for the default VS Code catalog".into(),
-            keys::SEND_INPUT if verified => "Windows x64 CLI 0.164.0-alpha.11.1 / gpt-6-luna low: turn/steer updated the active Native Turn; one turn_finished and valid common events confirmed; later follow-up Turns are not included".into(),
-            keys::ANSWER_APPROVAL if verified => "Windows x64 CLI 0.164.0-alpha.11.1 / gpt-6-luna low: interactive command approval Allow/Deny controlled a disposable file write; only this command-approval path is environment-tested; Core approval policy remains separate".into(),
-            keys::SEND_INPUT | keys::ANSWER_APPROVAL => format!("{key} has not been environment-tested for {platform} / {}", config.cli_version),
-            _ if verified => format!("basic execution, normalized stream, cancellation, native Resume/Fork passed on {platform} / {}; turn selection and session ownership restrictions still apply", config.cli_version),
-            _ => format!("this platform/CLI combination has not been environment-tested: {platform} / {}", config.cli_version),
+        let verified = state.permits_use();
+        let reason = if hidden {
+            "hidden creation has no verified native mechanism and is rejected".into()
+        } else if !verified {
+            format!(
+                "no applicable environment evidence for {key} on {host}/{platform} / {current} (preflight passed: {})",
+                preflight.passed()
+            )
+        } else {
+            let limit = match key {
+                keys::VSCODE_LISTING
+                    if host == "windows-local"
+                        && extension.is_some_and(|ext| ext.version == EXTENSION) =>
+                {
+                    "default DB listing; UI listing/opening user-confirmed on 2026-10-25; live refresh unverified"
+                }
+                keys::VSCODE_LISTING => {
+                    "default DB listing; UI listing/opening and live refresh unverified"
+                }
+                keys::SEND_INPUT => "turn/steer updates the active Turn only",
+                keys::ANSWER_APPROVAL => {
+                    "command approval only; other approval types unverified; trusted policy required"
+                }
+                keys::NATIVE_RESUME => {
+                    "owned session only; resume at a specific turn is not implemented"
+                }
+                keys::NATIVE_FORK => "owned session only; verify the requested fork point",
+                _ => "managed App Server Run, one Turn per process",
+            };
+            if passed.contains(&current.as_str()) {
+                format!("{host}/{platform} / {current}: {limit}")
+            } else {
+                format!(
+                    "{host}/{platform} tested {passed:?}; same major.minor preflight passed for {current}; {limit}"
+                )
+            }
         };
         capabilities.insert(
             key.into(),
             Capability {
                 state,
-                provider_version: config.cli_version.clone(),
-                host_id: host.into(),
-                checked_at: timestamp(),
+                provider_version: current.clone(),
+                host_id: host.clone(),
+                checked_at: preflight.checked_at.clone(),
                 evidence_level: if verified {
                     EvidenceLevel::EnvironmentTested
                 } else {

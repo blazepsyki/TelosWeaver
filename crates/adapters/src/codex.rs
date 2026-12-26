@@ -16,9 +16,12 @@ use telos_schema::*;
 use tokio::sync::watch;
 
 mod capabilities;
+mod preflight;
 mod protocol;
 mod rpc;
 mod run;
+
+pub use capabilities::builtin_evidence;
 use rpc::{RpcClient, error};
 use run::RunEntry;
 
@@ -61,6 +64,7 @@ pub enum CodexApprovals {
 #[derive(Debug, Clone)]
 pub struct CodexLaunch {
     pub cwd: PathBuf,
+    /// Core supplies the complete Snapshot input, including Capsule content (§8.1, SESS-07).
     pub prompt: String,
     pub model: String,
     pub effort: String,
@@ -130,11 +134,13 @@ struct Inner {
     vscode_listing: CodexVscodeListing,
 }
 pub struct CodexAdapter {
+    evidence: Vec<CapabilityEvidence>,
     inner: Arc<Inner>,
 }
 impl Default for CodexAdapter {
     fn default() -> Self {
         Self {
+            evidence: builtin_evidence(),
             inner: Arc::new(Inner {
                 config: None,
                 registry: Mutex::new(Registry::default()),
@@ -150,6 +156,7 @@ impl CodexAdapter {
     /// Explicit listing configuration without breaking existing Core configuration literals (§7.6).
     pub fn with_vscode_listing(config: CodexConfig, vscode_listing: CodexVscodeListing) -> Self {
         Self {
+            evidence: builtin_evidence(),
             inner: Arc::new(Inner {
                 config: Some(config),
                 registry: Mutex::new(Registry::default()),
@@ -157,6 +164,24 @@ impl CodexAdapter {
             }),
         }
     }
+    /// Add Core's Host-specific environment results (Spec §7.1, AGENT-03).
+    pub fn with_evidence(mut self, evidence: impl IntoIterator<Item = CapabilityEvidence>) -> Self {
+        self.evidence.extend(evidence);
+        self
+    }
+
+    /// Probe the selected executable without starting a Thread or calling a model (H0 D14).
+    pub async fn preflight(&self, host_id: &str) -> Result<PreflightReport, AdapterError> {
+        let config = self.config()?;
+        if config.host_id != host_id {
+            return Err(error(
+                FailureKind::Configuration,
+                "Codex belongs to another Host",
+            ));
+        }
+        Ok(preflight::run(config).await)
+    }
+
     fn config(&self) -> Result<&CodexConfig, AdapterError> {
         self.inner
             .config
@@ -259,17 +284,14 @@ impl AgentAdapter for CodexAdapter {
                 reason: "no Codex CLI rule for this execution platform".into(),
             });
         }
-        if config.host_id != host_id {
-            return Err(error(
-                FailureKind::Configuration,
-                "Codex belongs to another Host",
-            ));
-        }
+        let report = self.preflight(host_id).await?;
+        let extension = capabilities::extension_identity(&config.executable);
         Ok(capabilities::report(
-            config,
-            host_id,
+            &self.evidence,
+            &report,
             target,
             self.inner.vscode_listing,
+            extension.as_ref(),
         ))
     }
     async fn start_run(
@@ -423,6 +445,27 @@ async fn connect(config: &CodexConfig, cwd: PathBuf) -> Result<Arc<RpcClient>, A
     }
     Ok(client)
 }
+// Spec §9.2, SAFE-08, REQ1-003: never read the credential or interpolate an untrusted config key.
+fn validate_mcp(binding: &TaskMcpBinding) -> Result<(), AdapterError> {
+    let name = &binding.server_name;
+    let file = std::path::Path::new(&binding.credential_file);
+    if name.is_empty()
+        || name.contains("__")
+        || !name
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'_' | b'-'))
+        || binding.command.trim().is_empty()
+        || !file.is_absolute()
+        || !file.is_file()
+    {
+        return Err(error(
+            FailureKind::Configuration,
+            "invalid Task MCP binding",
+        ));
+    }
+    Ok(())
+}
+
 async fn start_once(
     inner: Arc<Inner>,
     task: TaskSpec,
@@ -434,6 +477,23 @@ async fn start_once(
             capability: capability_keys::VSCODE_LISTING.into(),
             reason: "this App Server classifies threads as vscode even when threadSource is omitted; hidden creation has no verified native mechanism".into(),
         });
+    }
+    // Spec §8.1, SESS-07, REQ1-003: never silently downgrade a missing Capsule to Fresh.
+    if context.session.lacks_capsule_version()
+        || (context.session.mode == SessionMode::Capsule
+            && context
+                .session
+                .capsule_version_id
+                .as_deref()
+                .is_some_and(|id| id.trim().is_empty()))
+    {
+        return Err(error(
+            FailureKind::Configuration,
+            "Capsule requires a version ID",
+        ));
+    }
+    if let Some(binding) = &context.task_mcp {
+        validate_mcp(binding)?;
     }
     let launch = config.launcher.resolve(&task, &context)?;
     if launch.model.is_empty()
@@ -451,12 +511,27 @@ async fn start_once(
     let mut created_thread = None;
     let result=async {
         let mut overrides=client.isolated_config().await?;
+        // Spec §9.2, DELEG-01, REQ1-003: only the stdio server receives the credential path.
+        let instructions = if let Some(binding) = &context.task_mcp {
+            let name = &binding.server_name;
+            if overrides.get(format!("mcp_servers.{name}.enabled")).is_some() {
+                return Err(error(FailureKind::Configuration, "Task MCP server name conflicts with an existing server"));
+            }
+            overrides[format!("mcp_servers.{name}")] = json!({
+                "command": binding.command, "args": binding.args,
+                "enabled": true, "required": true,
+                "env": { TASK_MCP_CREDENTIAL_FILE_ENV: binding.credential_file }
+            });
+            format!("Use only the {name} Task MCP server for authorized task operations. Follow the supplied permission policy.")
+        } else {
+            "Do not delegate or use external MCP services. Follow the supplied permission policy.".to_owned()
+        };
         overrides["sandbox_workspace_write.writable_roots"]=json!([]);
         overrides["sandbox_workspace_write.network_access"]=json!(false);
         overrides["sandbox_workspace_write.exclude_tmpdir_env_var"]=json!(true);
         overrides["sandbox_workspace_write.exclude_slash_tmp"]=json!(true);
         let sandbox=match launch.sandbox {CodexSandbox::ReadOnly=>"read-only",CodexSandbox::WorkspaceWrite=>"workspace-write"};
-        let mut params=json!({"model":launch.model,"cwd":launch.cwd,"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":sandbox,"config":overrides,"baseInstructions":"Complete only the requested task within the provided workspace. Do not access unrelated projects or sessions.","developerInstructions":"Do not delegate or use external MCP services. Follow the supplied permission policy.","serviceTier":"default","runtimeWorkspaceRoots":[launch.cwd]});
+        let mut params=json!({"model":launch.model,"cwd":launch.cwd,"approvalPolicy":"on-request","approvalsReviewer":"user","sandbox":sandbox,"config":overrides,"baseInstructions":"Complete only the requested task within the provided workspace. Do not access unrelated projects or sessions.","developerInstructions":instructions,"serviceTier":"default","runtimeWorkspaceRoots":[launch.cwd]});
         let method=match context.session.mode {
             SessionMode::Fresh|SessionMode::Capsule=>{params["allowProviderModelFallback"]=json!(false);params["historyMode"]=json!("legacy");"thread/start"},
             SessionMode::Resume|SessionMode::NativeFork=>{
