@@ -754,7 +754,10 @@ async fn coding_worktree_command_diff_complete() {
         &plan,
         &live,
         "code create",
-        "In src/lib.rs, change the body of the function add so that it returns a + b. Change nothing else and do not run any commands.",
+        // 파일 내용을 지시에 넣어, 명령 없이 고치는 Provider(Codex의 Linux Sandbox 등)도 짐작 없이 같은 패치를 만들게 합니다.
+        "In src/lib.rs, change the body of the function add so that it returns a + b. Change nothing else and do not run any commands. \
+         The file currently contains exactly these five lines: `/// Adds two numbers.`, `pub fn add(a: i32, b: i32) -> i32 {`, \
+         `    let _ = (a, b);`, `    0`, `}`.",
     )
     .await;
     let run = run_to_executed(&plan, &live, "code run", &task, FRESH).await;

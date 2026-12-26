@@ -146,6 +146,7 @@ async fn task_mcp_is_scoped_to_one_thread_override_in_all_modes() {
             config["mcp_servers.telos-task"],
             json!({
                 "command":"telos-weaver", "args":["mcp"], "enabled":true, "required":true,
+                "default_tools_approval_mode":"approve",
                 "env":{TASK_MCP_CREDENTIAL_FILE_ENV: binding.credential_file}
             })
         );

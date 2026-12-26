@@ -282,11 +282,20 @@ fn tools(core: &Phase1Core, run_id: &str) -> Vec<String> {
         {
             println!("error event: {}", serde_json::to_string(&error).unwrap());
         }
+        if let Ok(ProviderEventPayload::ToolCompleted(t)) =
+            ProviderEventPayload::parse(e.kind, &e.payload)
+        {
+            println!("tool finished: {}", serde_json::to_string(&t).unwrap());
+        }
     }
     events
         .iter()
         .filter_map(|e| match ProviderEventPayload::parse(e.kind, &e.payload) {
-            Ok(ProviderEventPayload::ToolStarted(t)) => Some(t.name),
+            // Codex는 이름이 `mcp_tool`이고 요약이 `server/tool`입니다.
+            Ok(ProviderEventPayload::ToolStarted(t)) => Some(match t.summary {
+                Some(summary) => format!("{} {summary}", t.name),
+                None => t.name,
+            }),
             _ => None,
         })
         .collect()
