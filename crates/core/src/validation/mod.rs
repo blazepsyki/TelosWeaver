@@ -5,7 +5,7 @@
 
 mod approval;
 mod local;
-mod time;
+pub(crate) mod time;
 
 pub use approval::{ApprovalServiceConfig, StoreApprovalService};
 pub use local::{

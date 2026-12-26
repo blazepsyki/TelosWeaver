@@ -148,6 +148,7 @@ impl Live {
             board,
             settings: None,
             task_mcp: None,
+            approval_timeout: None,
         })
         .await
         .unwrap();

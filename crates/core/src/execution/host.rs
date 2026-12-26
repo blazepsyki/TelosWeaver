@@ -9,7 +9,10 @@
 //! - Adapter가 프로세스 ID를 주지 않으므로 [`ProcessEvidence`]는 남기지 않습니다. Core가 다시 시작하면 Scheduler가
 //!   전달된 Run을 확인 불가로 보고 대조를 기다립니다 (§14.3).
 //! - Provider 승인 요청(`approval_required`, 응답 가능한 것)은 Run이 끝나거나 답할 때까지 [`HostExecutor::pending_approvals`]에
-//!   둡니다. 마스터(`answer_action`)나 사용자(`interventions.answer`)의 답을 그 Run의 Adapter로 보냅니다 (§4.3).
+//!   둡니다. 승인 서비스가 연결되어 있으면 요청마다 `Action` 승인 기록(`ApprovalDecision`)을 만들고, 답은 `decide`로 기록한 뒤
+//!   허용이면 `consume`으로 대상·Digest·정책을 다시 확인하고 나서 Adapter로 보냅니다. 재확인에 실패하면 거부를 보냅니다.
+//!   기록을 만들지 못하면 바로 거부합니다. 기한(`HostConfig::approval_timeout`)이 지나면 기록을 `Expired`로 바꾸고 거부를
+//!   보냅니다. Run이 끝나면 남은 기록을 철회합니다 (§4.3, SB-27).
 use std::{
     collections::HashMap,
     path::PathBuf,
@@ -21,8 +24,9 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use telos_adapters::{AdapterError, AgentAdapter};
 use telos_schema::{
-    ApprovalAnswer, ApprovalRequiredPayload, ArtifactHolder, ArtifactKind, ArtifactVersionRef,
-    ContextSnapshot, FailureKind, PROVIDER_EVENT_SCHEMA_VERSION, ProcessEvidence, ProviderEvent,
+    ApprovalAction, ApprovalActor, ApprovalAnswer, ApprovalKind, ApprovalRequiredPayload,
+    ArtifactHolder, ArtifactKind, ArtifactVersionRef, ContextSnapshot, FailureKind, JournalKind,
+    JournalScope, JsonObject, PROVIDER_EVENT_SCHEMA_VERSION, ProcessEvidence, ProviderEvent,
     ProviderEventPayload, ReportedOutput, RunContext, RunEventViolation, RunStarted, RunStatus,
     TaskSpec, WorkspaceMode, check_run_events,
 };
@@ -35,6 +39,9 @@ use crate::{
     context::{CAPSULE_OUTPUT_NAME, ContextBuilder, usage_record},
     persistence::{StateWrite, Store, WriteBatch},
     scheduler::{ExecutorError, RunExecutor, RunReport, Scheduler},
+    validation::{
+        ApprovalRequest, ApprovalService, StoreApprovalService, ValidationError, time as clock,
+    },
     workspace::{DIFF_OUTPUT_NAME, WorkspaceManager},
 };
 
@@ -45,12 +52,16 @@ pub const MAX_RUN_EVENT_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_EVENT_BYTES: usize = 1024 * 1024 - 1024;
 /// 취소 뒤 종료 이벤트를 기다리는 시간입니다.
 const DRAIN_TIMEOUT: Duration = Duration::from_secs(20);
+/// Provider 승인 요청을 기다리는 기본 시간입니다. 지나면 거부합니다 (§4.3, OD-35).
+pub const DEFAULT_APPROVAL_TIMEOUT: Duration = Duration::from_secs(30 * 60);
 
 #[derive(Debug, Clone)]
 pub struct HostConfig {
     pub project_root: PathBuf,
     /// `none` Workspace Run의 실행 폴더를 둘 곳(Task별 하위 폴더)입니다.
     pub scratch_dir: PathBuf,
+    /// Provider 승인 요청의 응답 기한입니다. 1초보다 짧으면 1초로 봅니다.
+    pub approval_timeout: Duration,
 }
 
 pub struct HostDeps {
@@ -72,6 +83,9 @@ pub struct PendingProviderApproval {
     pub plan_id: String,
     pub request: ApprovalRequiredPayload,
     pub requested_at: String,
+    /// 이 요청의 승인 기록 ID. 승인 서비스가 없으면 `None`입니다.
+    pub approval_id: Option<String>,
+    pub expires_at: String,
 }
 
 struct ActiveRun {
@@ -92,7 +106,9 @@ struct Inner {
     active: Mutex<HashMap<String, ActiveRun>>,
     /// 요청 ID → 승인 요청
     approvals: Mutex<HashMap<String, PendingProviderApproval>>,
+    approval_service: OnceLock<Arc<StoreApprovalService>>,
     reports: broadcast::Sender<RunReport>,
+    requests: broadcast::Sender<PendingProviderApproval>,
 }
 
 /// Scheduler가 쓰는 실행 감독입니다. 복제해도 같은 감독을 가리킵니다.
@@ -120,7 +136,9 @@ impl HostExecutor {
                 scheduler: OnceLock::new(),
                 active: Mutex::new(HashMap::new()),
                 approvals: Mutex::new(HashMap::new()),
+                approval_service: OnceLock::new(),
                 reports: broadcast::channel(256).0,
+                requests: broadcast::channel(64).0,
             }),
         }
     }
@@ -133,6 +151,16 @@ impl HostExecutor {
     /// Scheduler에 전달한 종료 보고입니다.
     pub fn subscribe(&self) -> broadcast::Receiver<RunReport> {
         self.inner.reports.subscribe()
+    }
+
+    /// Provider 승인 요청을 기록할 승인 서비스를 연결합니다. 두 번째 호출은 무시합니다.
+    pub fn attach_approvals(&self, service: Arc<StoreApprovalService>) {
+        let _ = self.inner.approval_service.set(service);
+    }
+
+    /// 새로 들어온 Provider 승인 요청입니다(기록을 만든 뒤). 마스터 Turn 자동 시작에 씁니다.
+    pub fn subscribe_approvals(&self) -> broadcast::Receiver<PendingProviderApproval> {
+        self.inner.requests.subscribe()
     }
 
     /// 답을 기다리는 Provider 승인 요청입니다. 요청 시각 순서입니다.
@@ -152,19 +180,23 @@ impl HostExecutor {
         pending
     }
 
-    /// Provider 승인 요청에 답합니다. 답을 보낸 요청은 목록에서 뺍니다. 모르는 요청이면 `Err`입니다.
+    /// Provider 승인 요청에 답합니다. 모르는 요청이면 `Err`입니다.
+    ///
+    /// 승인 기록이 있으면 `actor`의 결정으로 기록하고, 허용이면 전달 직전에 다시 확인합니다. 마스터가 결정할 수 없는
+    /// 요청이면 목록에 남기고 `Err`입니다. 기록·재확인에 실패하면 Provider에 거부를 보내고 `Err`입니다.
     pub async fn answer_approval(
         &self,
         request_id: &str,
+        actor: ApprovalActor,
         answer: ApprovalAnswer,
     ) -> Result<PendingProviderApproval, String> {
+        // 목록에서 꺼낸 쪽만 답합니다. 기한 감시와 겹쳐도 한 번만 보냅니다.
         let pending = self
             .inner
             .approvals
             .lock()
             .unwrap()
-            .get(request_id)
-            .cloned()
+            .remove(request_id)
             .ok_or_else(|| format!("approval request {request_id} is not pending"))?;
         let adapter = self
             .inner
@@ -174,12 +206,58 @@ impl HostExecutor {
             .get(&pending.run_id)
             .map(|run| run.adapter.clone())
             .ok_or_else(|| format!("run {} is not active", pending.run_id))?;
+        let mut refusal = None;
+        if let (Some(service), Some(approval_id)) =
+            (self.inner.approval_service.get(), &pending.approval_id)
+        {
+            match service.decide(approval_id, actor, answer).await {
+                Ok(_) => {}
+                Err(ValidationError::Forbidden { reason }) => {
+                    // 사용자가 답할 수 있게 남깁니다.
+                    self.inner
+                        .approvals
+                        .lock()
+                        .unwrap()
+                        .insert(request_id.to_owned(), pending);
+                    return Err(reason);
+                }
+                Err(e) => refusal = Some(format!("approval could not be recorded: {e:?}")),
+            }
+            if refusal.is_none() && answer == ApprovalAnswer::Allow {
+                let action = provider_action(&pending.request);
+                match service.consume(approval_id, &[], Some(&action)).await {
+                    Ok(true) => {}
+                    Ok(false) => {
+                        refusal = Some(
+                            "approval is no longer permitted (expired, or the policy changed)"
+                                .into(),
+                        )
+                    }
+                    Err(e) => refusal = Some(format!("approval could not be checked: {e:?}")),
+                }
+            }
+        }
+        if let (Some(message), Some(service), Some(approval_id)) = (
+            &refusal,
+            self.inner.approval_service.get(),
+            &pending.approval_id,
+        ) {
+            // 쓰지 못한 허용이 남지 않게 철회합니다. 이미 만료·거부된 기록이면 그대로 둡니다.
+            let _ = service.revoke(approval_id, message).await;
+        }
+        let deliver = if refusal.is_some() {
+            ApprovalAnswer::Deny
+        } else {
+            answer
+        };
         adapter
-            .answer_approval(&pending.run_id, request_id, answer)
+            .answer_approval(&pending.run_id, request_id, deliver)
             .await
             .map_err(|e| describe(&e))?;
-        self.inner.approvals.lock().unwrap().remove(request_id);
-        Ok(pending)
+        match refusal {
+            Some(message) => Err(message),
+            None => Ok(pending),
+        }
     }
 
     pub fn active_runs(&self) -> Vec<String> {
@@ -525,16 +603,15 @@ async fn monitor(
                 ProviderEventPayload::parse(event.kind, &event.payload)
                 && request.answerable
             {
-                inner.approvals.lock().unwrap().insert(
-                    request.request_id.clone(),
-                    PendingProviderApproval {
-                        run_id: run_id.clone(),
-                        task_id: task.id.clone(),
-                        plan_id: task.plan_id.clone(),
-                        request,
-                        requested_at: event.occurred_at.clone(),
-                    },
-                );
+                track_request(
+                    &inner,
+                    &adapter,
+                    &task,
+                    &run_id,
+                    request,
+                    &event.occurred_at,
+                )
+                .await;
             }
             batch.push(event);
         }
@@ -596,13 +673,121 @@ async fn monitor(
         let _ = scheduler.on_run_finished(report.clone()).await;
     }
     inner.active.lock().unwrap().remove(&run_id);
+    let mut left = Vec::new();
+    inner.approvals.lock().unwrap().retain(|_, pending| {
+        if pending.run_id == run_id {
+            left.extend(pending.approval_id.clone());
+            false
+        } else {
+            true
+        }
+    });
+    if let Some(service) = inner.approval_service.get() {
+        for approval_id in left {
+            let _ = service.revoke(&approval_id, "the run ended").await;
+        }
+    }
+    inner.board.remove(&run_id);
+    let _ = inner.reports.send(report);
+}
+
+/// Provider 승인 요청의 행위입니다. 승인 기록과 전달 직전 재확인에 같은 값을 씁니다.
+fn provider_action(request: &ApprovalRequiredPayload) -> ApprovalAction {
+    ApprovalAction {
+        action: request.action.clone(),
+        target: request.target.clone().unwrap_or_default(),
+        args_digest: request.args_digest.clone().unwrap_or_default(),
+    }
+}
+
+/// 응답 가능한 승인 요청을 기록하고 목록에 넣은 뒤 기한 감시를 겁니다. 기록하지 못하면 바로 거부합니다.
+async fn track_request(
+    inner: &Arc<Inner>,
+    adapter: &Arc<dyn AgentAdapter>,
+    task: &TaskSpec,
+    run_id: &str,
+    request: ApprovalRequiredPayload,
+    requested_at: &str,
+) {
+    let wait = inner.config.approval_timeout.max(Duration::from_secs(1));
+    let deadline = clock::now_secs() + wait.as_secs();
+    let expires_at = clock::format(deadline);
+    let mut approval_id = None;
+    if let Some(service) = inner.approval_service.get() {
+        let recorded = service
+            .request(ApprovalRequest {
+                kind: ApprovalKind::Action,
+                plan_id: task.plan_id.clone(),
+                task_id: Some(task.id.clone()),
+                run_id: Some(run_id.to_owned()),
+                contract_revision: None,
+                targets: vec![],
+                action: Some(provider_action(&request)),
+                user_only: false,
+                expires_at: Some(expires_at.clone()),
+            })
+            .await;
+        match recorded {
+            Ok(decision) => approval_id = Some(decision.approval_id),
+            Err(_) => {
+                let _ = adapter
+                    .answer_approval(run_id, &request.request_id, ApprovalAnswer::Deny)
+                    .await;
+                return;
+            }
+        }
+    }
+    let pending = PendingProviderApproval {
+        run_id: run_id.to_owned(),
+        task_id: task.id.clone(),
+        plan_id: task.plan_id.clone(),
+        request,
+        requested_at: requested_at.to_owned(),
+        approval_id,
+        expires_at,
+    };
+    let request_id = pending.request.request_id.clone();
     inner
         .approvals
         .lock()
         .unwrap()
-        .retain(|_, pending| pending.run_id != run_id);
-    inner.board.remove(&run_id);
-    let _ = inner.reports.send(report);
+        .insert(request_id.clone(), pending.clone());
+    let _ = inner.requests.send(pending);
+
+    let weak = Arc::downgrade(inner);
+    let adapter = adapter.clone();
+    tokio::spawn(async move {
+        // 초 단위 기한을 넘긴 뒤 깨어나도록 남은 초를 기다립니다.
+        let left = deadline.saturating_sub(clock::now_secs());
+        tokio::time::sleep(Duration::from_secs(left) + Duration::from_millis(100)).await;
+        let Some(inner) = weak.upgrade() else {
+            return;
+        };
+        let Some(pending) = inner.approvals.lock().unwrap().remove(&request_id) else {
+            return;
+        };
+        if let Some(service) = inner.approval_service.get() {
+            let _ = service.expire_stale(&pending.plan_id).await;
+        }
+        let _ = adapter
+            .answer_approval(&pending.run_id, &request_id, ApprovalAnswer::Deny)
+            .await;
+        let mut payload = JsonObject::new();
+        payload.insert("event".into(), "provider-approval-expired".into());
+        payload.insert("requestId".into(), request_id.clone().into());
+        if let Some(approval_id) = &pending.approval_id {
+            payload.insert("approvalId".into(), approval_id.clone().into());
+        }
+        let _ = inner.store.apply(WriteBatch::new(vec![StateWrite::Journal {
+            scope: JournalScope {
+                plan_id: Some(pending.plan_id),
+                task_id: Some(pending.task_id),
+                run_id: Some(pending.run_id),
+            },
+            kind: JournalKind::Control,
+            payload,
+        }]));
+    });
 }
 
 /// 이벤트와 사용량을 남깁니다. 실패하면 `false`입니다.

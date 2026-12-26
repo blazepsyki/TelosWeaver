@@ -67,8 +67,7 @@
 
 ## 3. Stub·미지원·미검증
 
-- Provider 승인 요청의 답을 `ApprovalDecision`으로 기록하지 않고, 기한 처리와 전달 직전 재확인도 하지 않습니다(Spec §4.3 요구, SB-27). 답은 메모리의 요청 표를 거쳐 Adapter로 바로 갑니다.
-- Provider 승인 요청이 와도 마스터 Turn을 자동으로 시작하지 않습니다. 마스터는 다음 Turn의 Plan 상태에서 요청을 보고, 사용자는 `interventions.list`에서 봅니다.
+- (이 병합 당시) Provider 승인 요청의 답을 `ApprovalDecision`으로 기록하지 않았고, 기한 처리·전달 직전 재확인·마스터 Turn 자동 시작도 하지 않았습니다. 뒤에 SB-27에서 구현했습니다([SB-27 증거](SB27_APPROVALS.md)).
 - `human` 검증과 승인 기록의 연결은 검증 Job의 안내문(`awaiting user-only approval <ID>`)으로 찾습니다. Job 계약에 승인 ID 필드가 없어서입니다(PH1-VALIDATION 변경 요청 초안 1과 함께 검토).
 - `complete_task`의 결과 검토 승인 재검사 강화(PH1-VALIDATION 초안 2)는 하지 않았습니다. 지금 완료 정책은 결과 승인을 요구하지 않습니다(`CompletionRule::default()`).
 - 모든 시험은 가짜 Provider로 했습니다. 실제 Provider의 승인 요청 경로는 실환경 E2E에서 확인합니다.

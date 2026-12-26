@@ -664,7 +664,9 @@ impl PlanController {
                     question_id: question.question_id,
                 }])
             }
-            DecisionPayload::AnswerAction(p) => self.answer_action(p).await,
+            DecisionPayload::AnswerAction(p) => {
+                self.answer_action(p, &decision.master_run_id).await
+            }
             DecisionPayload::RequestValidation(p) => self.request_validation(p).await,
         }
     }
@@ -673,6 +675,7 @@ impl PlanController {
     async fn answer_action(
         &self,
         p: telos_schema::AnswerActionPayload,
+        master_run_id: &str,
     ) -> Result<Vec<DecisionEffect>, DecisionRejection> {
         let pending = self
             .host
@@ -706,7 +709,13 @@ impl PlanController {
             });
         }
         self.host
-            .answer_approval(&p.request_id, p.answer)
+            .answer_approval(
+                &p.request_id,
+                telos_schema::ApprovalActor::Master {
+                    master_run_id: master_run_id.to_owned(),
+                },
+                p.answer,
+            )
             .await
             .map_err(|message| DecisionRejection {
                 code: RejectionCode::UnsupportedCapability,

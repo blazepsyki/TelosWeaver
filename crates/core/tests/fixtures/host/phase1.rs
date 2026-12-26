@@ -34,7 +34,7 @@ pub const PLAN: &str = "plan-host";
 /// - `wait`: [`Fake::release`]를 부를 때까지 기다린 뒤 정상 종료
 /// - `gap`: 순서 번호가 빠진 이벤트
 /// - `approve <action>`: 응답 가능한 승인 요청(`req-<Run ID>`)을 낸 뒤 답을 받으면 정상 종료. 답은 `answers`에 남습니다
-/// - 마스터 Run(`role: master`): `replies`에서 꺼낸 글을 답합니다.
+/// - 마스터 Run(`role: master`): `replies`에서 꺼낸 글을 답합니다. 글의 `$REQUEST`는 Prompt에 보이는 첫 승인 요청 ID로 바꿉니다.
 pub struct Fake {
     board: Arc<LaunchBoard>,
     plans: Mutex<Vec<LaunchPlan>>,
@@ -148,7 +148,12 @@ impl AgentAdapter for Fake {
         let plan = self.board.get(&context.run_id).expect("launch plan");
         self.plans.lock().unwrap().push(plan.clone());
         let mode = if task.agent.role == "master" {
-            let reply = self.replies.lock().unwrap().pop_front().unwrap_or_default();
+            let mut reply = self.replies.lock().unwrap().pop_front().unwrap_or_default();
+            if let Some((_, rest)) = plan.prompt.split_once("\"requestId\":\"")
+                && let Some((request, _)) = rest.split_once('"')
+            {
+                reply = reply.replace("$REQUEST", request);
+            }
             format!("reply {reply}")
         } else {
             task.objective.clone()
@@ -334,6 +339,15 @@ models = ["light"]
 
 impl Core {
     pub async fn new(name: &str, git_repo: bool) -> Self {
+        Self::new_with(name, git_repo, None).await
+    }
+
+    /// Provider 승인 요청의 응답 기한을 정해 만듭니다.
+    pub async fn new_with(
+        name: &str,
+        git_repo: bool,
+        approval_timeout: Option<std::time::Duration>,
+    ) -> Self {
         let dir = TempDir::new(&format!("host-{name}"));
         let project = dir.root.join("project");
         std::fs::create_dir_all(&project).unwrap();
@@ -350,7 +364,7 @@ impl Core {
             git(&project, &["commit", "-q", "-m", "initial"]);
         }
         write(&user_config_path(&dir.root.join("host")), SETTINGS);
-        let core = Self::open(&dir, &project, None).await;
+        let core = Self::open_with(&dir, &project, None, None, approval_timeout).await;
         let mut plan = Plan {
             id: PLAN.into(),
             project_id: fixtures::PROJECT_ID.into(),
@@ -389,7 +403,7 @@ impl Core {
             credential_dir: dir.root.join("state").join("task-mcp"),
             command: "telos-weaver".into(),
         };
-        let (fake, core) = Self::open_with(&dir, &project, None, Some(mcp)).await;
+        let (fake, core) = Self::open_with(&dir, &project, None, Some(mcp), None).await;
         core.store
             .apply(WriteBatch::new(vec![StateWrite::Plan {
                 plan: Plan {
@@ -420,7 +434,7 @@ impl Core {
         project: &std::path::Path,
         settings: Option<Arc<dyn ConfigService>>,
     ) -> (Arc<Fake>, Phase1Core) {
-        Self::open_with(dir, project, settings, None).await
+        Self::open_with(dir, project, settings, None, None).await
     }
 
     pub async fn open_with(
@@ -428,6 +442,7 @@ impl Core {
         project: &std::path::Path,
         settings: Option<Arc<dyn ConfigService>>,
         task_mcp: Option<telos_core::mcp::CoreTaskMcpConfig>,
+        approval_timeout: Option<std::time::Duration>,
     ) -> (Arc<Fake>, Phase1Core) {
         let board = Arc::new(LaunchBoard::default());
         let fake = Fake::new(board.clone());
@@ -442,6 +457,7 @@ impl Core {
             board,
             settings,
             task_mcp,
+            approval_timeout,
         })
         .await
         .unwrap();

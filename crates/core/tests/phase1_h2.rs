@@ -18,6 +18,7 @@ use telos_core::{
     integration::Phase1Core,
     master::{PlanController, PlanSettings},
     persistence::Store,
+    validation::{ApprovalRequest, ApprovalService},
 };
 use telos_schema::{
     api::{ApiMethod, ConnectionScope},
@@ -55,9 +56,13 @@ struct H2 {
 
 impl H2 {
     async fn new(name: &str) -> Self {
+        Self::with_timeout(name, None).await
+    }
+
+    async fn with_timeout(name: &str, approval_timeout: Option<Duration>) -> Self {
         let Core {
             dir, fake, core, ..
-        } = Core::new(name, false).await;
+        } = Core::new_with(name, false, approval_timeout).await;
         let core = Arc::new(core);
         let plan = PlanController::create(
             core.plan_deps(),
@@ -496,6 +501,21 @@ async fn provider_approval_requests_go_to_the_master_or_the_user() {
     .unwrap();
     assert_eq!(pending["interventionId"], format!("provider:{request1}"));
     assert_eq!(pending["kind"], "approval");
+    // 요청은 승인 기록으로 남고, 목록에는 `provider:` 항목 하나로만 나옵니다 (§4.3, SB-27).
+    let approval1 = pending["approvalId"].as_str().unwrap().to_owned();
+    assert!(pending["expiresAt"].is_string(), "{pending}");
+    let listed = h
+        .call(ApiMethod::InterventionsList, json!({"planId": PLAN_ID}))
+        .await
+        .unwrap();
+    assert_eq!(listed["interventions"].as_array().unwrap().len(), 1);
+    let record = h.core.store.approval(&approval1).unwrap().unwrap();
+    assert_eq!(record.kind, ApprovalKind::Action);
+    assert_eq!(record.state, ApprovalState::Pending);
+    assert!(record.user_only);
+    assert_eq!(record.run_id.as_deref(), Some(run1.as_str()));
+    assert_eq!(record.action.as_ref().unwrap().action, "command_execution");
+    assert_eq!(record.action.as_ref().unwrap().target, "cargo test");
     assert_eq!(pending["taskId"], "w1");
     assert_eq!(pending["reason"], "command_execution on cargo test");
     let outcome = h
@@ -525,6 +545,9 @@ async fn provider_approval_requests_go_to_the_master_or_the_user() {
     );
     // 답한 요청과 끝난 Run의 요청은 목록에서 빠집니다.
     assert!(h.core.host.pending_approvals().is_empty());
+    let record = h.core.store.approval(&approval1).unwrap().unwrap();
+    assert_eq!(record.state, ApprovalState::Denied);
+    assert_eq!(record.decided_by, Some(ApprovalActor::User));
 
     // 마스터가 결정할 수 있는 행위면 마스터의 답이 Provider로 갑니다.
     let config = user_config_path(&h.dir.root.join("host"));
@@ -561,6 +584,209 @@ async fn provider_approval_requests_go_to_the_master_or_the_user() {
     wait_status(&h, "w2", TaskStatus::Executed).await;
     assert_eq!(
         h.fake.answers.lock().unwrap().last().cloned(),
-        Some((run2, request2, ApprovalAnswer::Allow))
+        Some((run2.clone(), request2, ApprovalAnswer::Allow))
     );
+    // 마스터의 허용은 마스터 결정으로 기록되고 전달 직전 확인에서 소비됩니다.
+    let record = h
+        .core
+        .store
+        .plan_approvals(PLAN_ID)
+        .unwrap()
+        .into_iter()
+        .find(|a| a.run_id.as_deref() == Some(run2.as_str()))
+        .unwrap();
+    assert_eq!(record.state, ApprovalState::Consumed);
+    assert!(matches!(
+        record.decided_by,
+        Some(ApprovalActor::Master { .. })
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn provider_approval_starts_a_master_turn_when_the_master_may_answer() {
+    let h = H2::new("h2-auto").await;
+    let config = user_config_path(&h.dir.root.join("host"));
+    let text = std::fs::read_to_string(&config).unwrap().replace(
+        "masterApprovableActions = []",
+        "masterApprovableActions = [\"command_execution\"]",
+    );
+    std::fs::write(&config, text).unwrap();
+    let api = Arc::new(Phase1Api::new(
+        h.core.clone(),
+        fixtures::PROJECT_ID.into(),
+        settings(),
+    ));
+    let watch = Phase1Api::watch_provider_approvals(&api);
+    h.decide(
+        "create_tasks",
+        json!({"tasks": [worker("w1", "ws-w1", "approve command_execution", vec![])]}),
+    )
+    .await;
+    let revision = h.task("w1").spec.revision;
+    // 첫 답은 실행 요청, 둘째 답은 요청이 오면 저절로 시작한 Turn의 답입니다.
+    h.reply(
+        "request_run",
+        json!({"taskId": "w1", "taskRevision": revision, "session": {"mode": "fresh"}}),
+    );
+    h.reply(
+        "answer_action",
+        json!({"requestId": "$REQUEST", "answer": "allow"}),
+    );
+    let cursor = h
+        .core
+        .store
+        .journal_after(Some(PLAN_ID), 0, 10_000)
+        .unwrap()
+        .unwrap()
+        .last()
+        .map(|e| e.sequence)
+        .unwrap_or_default();
+    h.plan.turn("Continue.").await.unwrap();
+    wait_status(&h, "w1", TaskStatus::Executed).await;
+    let turn = wait_turn(&h, cursor).await;
+    assert_eq!(turn["event"], "master-turn-finished", "{turn:?}");
+    let answers = h.fake.answers.lock().unwrap().clone();
+    assert_eq!(answers.len(), 1);
+    assert_eq!(answers[0].2, ApprovalAnswer::Allow);
+    let prompt = h.fake.plans().last().unwrap().prompt.clone();
+    assert!(
+        prompt.contains("Provider approval request req-"),
+        "{prompt}"
+    );
+    let record = h
+        .core
+        .store
+        .plan_approvals(PLAN_ID)
+        .unwrap()
+        .into_iter()
+        .find(|a| a.kind == ApprovalKind::Action)
+        .unwrap();
+    assert_eq!(record.state, ApprovalState::Consumed);
+    watch.abort();
+}
+
+async fn wait_pending(h: &H2) -> telos_core::execution::PendingProviderApproval {
+    tokio::time::timeout(Duration::from_secs(20), async {
+        loop {
+            if let Some(p) = h.core.host.pending_approvals().into_iter().next() {
+                return p;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn provider_approval_expires_into_a_denial() {
+    let h = H2::with_timeout("h2-expire", Some(Duration::from_secs(1))).await;
+    h.decide(
+        "create_tasks",
+        json!({"tasks": [worker("w1", "ws-w1", "approve command_execution", vec![])]}),
+    )
+    .await;
+    let run = run_worker(&h, "w1").await;
+    let pending = wait_pending(&h).await;
+    let approval_id = pending.approval_id.clone().unwrap();
+    wait_status(&h, "w1", TaskStatus::Executed).await;
+    assert_eq!(
+        h.fake.answers.lock().unwrap().clone(),
+        [(run.clone(), format!("req-{run}"), ApprovalAnswer::Deny)]
+    );
+    let record = h.core.store.approval(&approval_id).unwrap().unwrap();
+    assert_eq!(record.state, ApprovalState::Expired);
+    let entries = h
+        .core
+        .store
+        .journal_after(Some(PLAN_ID), 0, 1000)
+        .unwrap()
+        .unwrap();
+    assert!(entries.iter().any(|e| e.payload.get("event")
+        == Some(&json!("provider-approval-expired"))
+        && e.payload.get("approvalId") == Some(&json!(approval_id))));
+    // 기한이 지난 요청에는 답할 수 없습니다.
+    let late = h
+        .call(
+            ApiMethod::InterventionsAnswer,
+            json!({"idempotencyKey": "late", "interventionId": format!("provider:req-{run}"), "answer": {"kind": "approval", "answer": "allow"}}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(late.code, api::ApiErrorCode::NotFound);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn provider_approval_is_rechecked_against_the_policy_before_delivery() {
+    let h = H2::new("h2-recheck").await;
+    h.decide(
+        "create_tasks",
+        json!({"tasks": [worker("w1", "ws-w1", "approve command_execution", vec![])]}),
+    )
+    .await;
+    let run = run_worker(&h, "w1").await;
+    let pending = wait_pending(&h).await;
+    let approval_id = pending.approval_id.clone().unwrap();
+    // 요청 뒤 정책이 바뀌면 허용 답도 거부로 바뀌어 전달됩니다.
+    let config = user_config_path(&h.dir.root.join("host"));
+    let text = std::fs::read_to_string(&config).unwrap().replace(
+        "masterApprovableActions = []",
+        "masterApprovableActions = [\"command_execution\"]",
+    );
+    std::fs::write(&config, text).unwrap();
+    // 승인 기록 ID로도 답할 수 있습니다.
+    let refused = h
+        .call(
+            ApiMethod::InterventionsAnswer,
+            json!({"idempotencyKey": "r1", "interventionId": approval_id, "answer": {"kind": "approval", "answer": "allow"}}),
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(refused.code, api::ApiErrorCode::Conflict, "{refused:?}");
+    wait_status(&h, "w1", TaskStatus::Executed).await;
+    assert_eq!(
+        h.fake.answers.lock().unwrap().clone(),
+        [(
+            run,
+            format!("req-{run_id}", run_id = pending.run_id),
+            ApprovalAnswer::Deny
+        )]
+    );
+    let record = h.core.store.approval(&approval_id).unwrap().unwrap();
+    assert_eq!(record.state, ApprovalState::Revoked);
+    assert_eq!(record.decided_by, Some(ApprovalActor::User));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restart_revokes_provider_approval_records_left_pending() {
+    let core = Core::new("h2-restart", false).await;
+    let recorded = core
+        .core
+        .approvals
+        .request(ApprovalRequest {
+            kind: ApprovalKind::Action,
+            plan_id: PLAN.into(),
+            task_id: Some("w1".into()),
+            run_id: Some("run-lost".into()),
+            contract_revision: None,
+            targets: vec![],
+            action: Some(ApprovalAction {
+                action: "command_execution".into(),
+                target: "cargo test".into(),
+                args_digest: String::new(),
+            }),
+            user_only: false,
+            expires_at: None,
+        })
+        .await
+        .unwrap();
+    let core = core.crash_and_reopen().await;
+    core.core.recover().await.unwrap();
+    let record = core
+        .core
+        .store
+        .approval(&recorded.approval_id)
+        .unwrap()
+        .unwrap();
+    assert_eq!(record.state, ApprovalState::Revoked);
 }
