@@ -1,4 +1,4 @@
-//! Google Antigravity (`agy`) Managed 실행 (Spec §7.1, §7.2, §7.3, §7.4, §7.5, §7.6, DEC-08, AGENT-05, PH0-AGY).
+//! Google Antigravity (`agy`) Managed 실행 (Spec §7.1, §7.2, §7.3, §7.4, §7.5, §7.6, §9.2, DEC-08, AGENT-05, PH0-AGY·PH1-AGY).
 //!
 //! - 실행 파일은 `google.google-antigravity` 확장이 `~/.gemini/bin/agy[.exe]`에 내려받아 관리하는 CLI입니다 ([`cli_rule`], DEC-06, §7.5).
 //! - Run 하나는 `agy [--app_data_dir=antigravity] --input-format stream-json --output-format stream-json`
@@ -6,12 +6,19 @@
 //!   보내고 즉시 stdin을 닫습니다. `stdin`을 열어 둔 채 프로세스 종료만 기다리지 않으며(§7.4),
 //!   명령줄 인용·길이 문제와 `-p` 인자 파싱 모호성을 피합니다.
 //! - 후속 Turn은 같은 Run의 추가 입력이 아니라 다음 Run의 `SessionMode::Resume`(`--conversation <id>`)으로 직렬화해 실행합니다 (§7.4, §8.1).
-//!   공통 이벤트 계약(`telos_schema::check_run_events`)에서 전용 프로세스 Run은 `turn_finished` 뒤에 새 Turn 이벤트를 허용하지 않기 때문입니다.
-//! - 특정 Turn 기준 재개(`SessionMode::Resume`의 `source_turn_id`)는 CLI 수단이 없으므로 최신 지점으로 대체하지 않고 `UnsupportedCapability`로 거부합니다 (Spec §2.1, §7.1).
-//! - Headless Print 모드에는 실행 중 승인 응답(`control_request`/`control_response`) 경로가 없습니다 (§7.4).
+//!   `agy --help`와 1.6.4 실환경 실험에서 확인한 대로 `--input-format stream-json`은 stdin의 각 줄을 별도 Turn으로
+//!   실행하며 진행 중인 Turn에 주입하는 수단이 없으므로 `send_input`은 미지원(`UnsupportedCapability`, SB-06)입니다.
+//! - Capability의 `supported`/`unverified`는 실환경 증거의 버전과 사전 점검으로 정합니다([`preflight`], §7.1 판정 기준, H0 D11·D14).
+//! - 특정 Turn 기준 재개(`SessionMode::Resume`의 `source_turn_id`)는 CLI 수단이 없으므로 최신 지점으로 대체하지 않고 `UnsupportedCapability`로 거부합니다 (Spec §2.1, §7.1, SB-04).
+//! - Headless Print 모드에는 실행 중 승인 응답(`control_request`/`control_response`) 경로가 없습니다 (§7.4, SB-02).
 //!   권한 확인이 필요한 동작은 소프트 거부되고 `result.denied_actions` 및 `step_update` 오류로 보고됩니다.
 //!   따라서 `answer_approval`은 `UnsupportedCapability`를 반환하고, 시작 전 모드·권한 설정을 사용합니다.
-//! - Headless Print 모드에서 `/fork`는 거부되고 `--fork` 플래그도 없으므로 `SessionMode::NativeFork`는 `UnsupportedCapability`로 거부합니다 (`FORK-POC-01`).
+//! - Headless Print 모드에서 `/fork`는 거부되고 `--fork` 플래그도 없으므로 `SessionMode::NativeFork`는 `UnsupportedCapability`로 거부합니다 (`FORK-POC-01`, SB-01).
+//! - `RunContext.taskMcp`가 있으면 그 Run에만 Workspace의 `.agents/plugins/telos-task/{plugin.json, mcp_config.json}`과
+//!   세션 한정 `--settings '{"permissions":{"allow":["mcp(telos-task_<server>/*)"]}}'`로 Task MCP 서버를 연결합니다([`mcp`], §9.2, H0 D5, A1).
+//!   사용자 전역 설정(`~/.gemini/**`)은 바꾸지 않으며 Run 종료 때 자기 플러그인 폴더만 정리합니다.
+//! - `SessionMode::Capsule`은 새 세션으로 시작하며 이전 세션(`source_session_id`)을 쓰지 않고 Core가 만든 본문을 전달합니다.
+//!   `capsule_version_id`가 없으면 실행 전에 거부합니다 (REQ1-003, SB-11).
 //! - 데이터 디렉터리와 VS Code 확장 대화 목록 표시(`vscode_listing`, §7.5·§7.6·`DEC-08`·`AGENT-05`)는 `AGY-DATA-01~05` 검증에 따라
 //!   기본값 `listed`(`AgyVsCodeListing::Listed` ↔ `AgyDataDirMode::ExtensionShared`, `--app_data_dir=antigravity`)를 쓰며,
 //!   `hidden`(`AgyVsCodeListing::Hidden` ↔ `AgyDataDirMode::DefaultCli`)은 플래그를 생략해 `~/.gemini/antigravity-cli`에 분리 기록합니다.
@@ -28,8 +35,9 @@ use std::{
 use async_trait::async_trait;
 use futures::{StreamExt, stream::BoxStream};
 use telos_schema::{
-    ApprovalAnswer, Capability, CapabilityState, EvidenceLevel, FailureKind, ProviderEvent,
-    RunContext, RunInspection, RunStarted, SessionMode, TaskSpec, capability_keys,
+    ApprovalAnswer, Capability, CapabilityEvidence, CapabilityState, EvidenceLevel, FailureKind,
+    PreflightReport, ProviderEvent, RunContext, RunInspection, RunStarted, SessionMode, TaskSpec,
+    capability_keys, judge, major_minor,
 };
 
 use crate::{
@@ -40,9 +48,12 @@ use crate::{
     },
 };
 
+pub mod mcp;
+pub mod preflight;
 mod protocol;
 mod run;
 
+use mcp::Injection;
 use run::{Clock, RunEntry};
 
 pub const PROVIDER_ID: &str = "agy";
@@ -51,8 +62,12 @@ pub const EXTENSION_ID: &str = "google.google-antigravity";
 /// `--app_data_dir=antigravity`에 전달하는 확장 데이터 디렉터리 이름입니다 (§7.5).
 pub const EXTENSION_APP_DATA_DIR: &str = "antigravity";
 
-/// 실환경 시험으로 기본 실행 경로를 확인한 CLI 버전입니다. 다른 버전은 `unverified`로 보고합니다.
-const VERIFIED_CLI_VERSIONS: &[&str] = &["1.4.7"];
+const SEND_INPUT_REASON: &str = "stream-json runs one turn per stdin line with no mid-turn steering (--help and 1.6.4 experiment); a run holds one turn, so follow-up turns run as a new resumed run (§7.3, §7.4, SB-06)";
+const NATIVE_RESUME_LIMITS: &str = "resumes from the latest point via --conversation; resuming at a specific turn is unsupported and rejected before start (§7.1, SB-04)";
+const VSCODE_LISTING_LIMITS: &str = "listed uses --app_data_dir=antigravity to record in ~/.gemini/antigravity/conversation_summaries.db; hidden omits --app_data_dir (~/.gemini/antigravity-cli) where login state is isolated per directory and Linux Remote SSH uses <app_data_dir>/antigravity-oauth-token (AGY-DATA-02, §7.6)";
+const ANSWER_APPROVAL_REASON: &str = "headless print mode has no live approval response path; permissions are configured before start (§7.4, SB-02)";
+const NATIVE_FORK_REASON: &str =
+    "headless print mode rejects /fork and has no --fork flag (FORK-POC-01, SB-01)";
 
 /// Stream JSON 한 줄의 상한. 상한을 넘으면 Protocol 오류로 처리합니다 (§7.3, REQ-003).
 const OUTPUT_LIMITS: OutputLimits = OutputLimits {
@@ -217,6 +232,7 @@ impl AgyConfig {
 
 pub struct AgyAdapter {
     config: Option<AgyConfig>,
+    evidence: Vec<CapabilityEvidence>,
     runs: Mutex<HashMap<String, Arc<RunEntry>>>,
     keys: Mutex<HashMap<String, String>>,
     clock: Clock,
@@ -311,6 +327,45 @@ impl AgyAdapter {
             config.data_dir_option_supported = supported;
         }
         self
+    }
+
+    /// Core가 기록한 실환경 증거를 내장 증거([`preflight::builtin_evidence`])에 더합니다 (§7.1, P2).
+    pub fn with_evidence(mut self, evidence: impl IntoIterator<Item = CapabilityEvidence>) -> Self {
+        self.evidence.extend(evidence);
+        self
+    }
+
+    /// 모델을 호출하지 않는 사전 점검을 실행합니다 (H0 D14, P3). `detect`도 같은 점검을 실행해 판정에 씁니다.
+    pub async fn preflight(&self, host_id: &str) -> Result<PreflightReport, AdapterError> {
+        let config = self.config()?;
+        Ok(self.run_preflight(config, host_id).await.report())
+    }
+
+    async fn run_preflight(&self, config: &AgyConfig, host_id: &str) -> preflight::Preflight {
+        preflight::run(preflight::PreflightRequest {
+            runtime: config.runtime.as_ref(),
+            executable: &config.executable,
+            discovered_version: &config.cli_version,
+            host_id,
+            data_dir_mode: &config.data_dir_mode,
+            checked_at: (self.clock)(),
+        })
+        .await
+    }
+
+    /// 이 플랫폼에서 `key`의 실환경 시험을 통과한 CLI 버전입니다.
+    fn passed_versions(&self, key: &str, platform: &str) -> Vec<&str> {
+        let mut versions: Vec<&str> = self
+            .evidence
+            .iter()
+            .filter(|e| {
+                e.passed && e.provider == PROVIDER_ID && e.key == key && e.platform == platform
+            })
+            .map(|e| e.cli_version.as_str())
+            .collect();
+        versions.sort_unstable();
+        versions.dedup();
+        versions
     }
 
     /// `--disable-slash-commands` 플래그 사용 여부를 설정합니다.
@@ -428,6 +483,7 @@ impl AgyAdapter {
     fn with_config(config: Option<AgyConfig>) -> Self {
         Self {
             config,
+            evidence: preflight::builtin_evidence(),
             runs: Mutex::new(HashMap::new()),
             keys: Mutex::new(HashMap::new()),
             clock: Arc::new(timestamp),
@@ -454,13 +510,6 @@ impl AgyAdapter {
             })
     }
 
-    fn verified(&self) -> bool {
-        self.config.as_ref().is_some_and(|c| {
-            let version = c.cli_version.split_whitespace().next();
-            VERIFIED_CLI_VERSIONS.iter().any(|v| version == Some(v))
-        })
-    }
-
     /// 같은 멱등 키·같은 Run이면 처음 결과를, 다른 Run이면 충돌을 돌려줍니다.
     fn replay(&self, context: &RunContext) -> Option<Result<RunStarted, AdapterError>> {
         let keys = self.keys.lock().unwrap();
@@ -485,6 +534,7 @@ fn command_args(
     config: &AgyConfig,
     launch: &AgyLaunch,
     context: &RunContext,
+    injection: Option<&Injection>,
 ) -> Result<Vec<OsString>, AdapterError> {
     if config.data_dir_mode.cli_arg().is_some() && !config.data_dir_option_supported {
         return Err(unsupported(
@@ -512,10 +562,13 @@ fn command_args(
     }
 
     if let Some(effort) = &launch.effort
-        && !matches!(effort.as_str(), "low" | "medium" | "high" | "xhigh" | "max")
+        && !matches!(
+            effort.as_str(),
+            "none" | "low" | "medium" | "high" | "xhigh" | "max"
+        )
     {
         return Err(configuration(&format!(
-            "unsupported Antigravity effort '{effort}'; expected low, medium, high, xhigh, or max"
+            "unsupported Antigravity effort '{effort}'; expected none, low, medium, high, xhigh, or max"
         )));
     }
 
@@ -531,6 +584,11 @@ fn command_args(
                 "disallowed Antigravity flag '{extra}' for managed runs"
             )));
         }
+        if injection.is_some() && (extra == "--settings" || extra.starts_with("--settings=")) {
+            return Err(configuration(
+                "extra_args may not set --settings when taskMcp injection is active",
+            ));
+        }
     }
 
     let mut args = Vec::new();
@@ -539,9 +597,16 @@ fn command_args(
     }
 
     match context.session.mode {
-        SessionMode::Fresh | SessionMode::Capsule => {}
+        SessionMode::Fresh => {}
+        // 새 세션으로 시작하고 이전 세션(`sourceSessionId`)은 쓰지 않습니다. 본문은 Core가 만든 프롬프트에 들어 있습니다.
+        // Capsule 참조가 없는 요청을 `fresh`처럼 조용히 실행하지 않습니다 (§2.1, REQ1-003, SB-11).
+        SessionMode::Capsule => {
+            if context.session.lacks_capsule_version() {
+                return Err(configuration("capsule requires capsuleVersionId"));
+            }
+        }
         SessionMode::Resume => {
-            // 특정 Turn 기준 재개는 CLI 수단이 없어 프로세스를 띄우기 전에 거부합니다 (Spec §2.1·§7.1).
+            // 특정 Turn 기준 재개는 CLI 수단이 없어 프로세스를 띄우기 전에 거부합니다 (Spec §2.1·§7.1, SB-04).
             if context.session.source_turn_id.is_some() {
                 return Err(unsupported(
                     capability_keys::NATIVE_RESUME,
@@ -586,6 +651,10 @@ fn command_args(
     for dir in &launch.add_dirs {
         args.extend(["--add-dir".into(), dir.as_os_str().to_owned()]);
     }
+    // Task MCP 주입 Run에만 세션 한정 권한 규칙을 넘깁니다 (H0 D5, Spec §9.2, A1).
+    if let Some(injection) = injection {
+        args.extend(["--settings".into(), injection.settings_arg().into()]);
+    }
     for extra in &launch.extra_args {
         args.push(extra.into());
     }
@@ -605,7 +674,56 @@ fn prompt_line(prompt: &str) -> Vec<u8> {
     line
 }
 
-fn configuration(message: &str) -> AdapterError {
+/// `judge`의 결과를 설명하는 근거입니다. 같은 버전의 증거로 `supported`이면 덧붙일 말이 없습니다.
+fn judgment_basis(
+    passed: &[&str],
+    current: &str,
+    platform: &str,
+    report: &PreflightReport,
+) -> Option<String> {
+    if passed.contains(&current) {
+        return None;
+    }
+    if current.is_empty() {
+        return Some("the CLI version could not be read, so no evidence applies".into());
+    }
+    if passed.is_empty() {
+        return Some(format!(
+            "no environment test has passed on {platform} for this capability"
+        ));
+    }
+    let tested = passed.join(", ");
+    let same_line =
+        major_minor(current).is_some_and(|mm| passed.iter().any(|v| major_minor(v) == Some(mm)));
+    if !same_line {
+        return Some(format!(
+            "environment-tested on {tested}; {current} is a different major.minor and needs the environment tests again"
+        ));
+    }
+    if report.passed() {
+        return Some(format!(
+            "environment-tested on {tested}; {current} is the same major.minor and passed the preflight checks"
+        ));
+    }
+    let failed: Vec<String> = report
+        .results
+        .iter()
+        .filter(|result| !result.passed)
+        .map(|result| match &result.check {
+            telos_schema::PreflightCheck::VersionOutput => "--version output".to_owned(),
+            telos_schema::PreflightCheck::OptionAccepted { option } => {
+                format!("{option} not accepted")
+            }
+            telos_schema::PreflightCheck::HelpContains { flag } => format!("{flag} not in --help"),
+        })
+        .collect();
+    Some(format!(
+        "environment-tested on {tested}; preflight failed for {current}: {}",
+        failed.join(", ")
+    ))
+}
+
+pub(crate) fn configuration(message: &str) -> AdapterError {
     AdapterError::Failure {
         kind: FailureKind::Configuration,
         message: message.into(),
@@ -682,7 +800,7 @@ impl AgentAdapter for AgyAdapter {
                 capability(
                     CapabilityState::Unsupported,
                     EvidenceLevel::ContractTested,
-                    Some("follow-up turns run as a new resumed run"),
+                    Some(SEND_INPUT_REASON),
                 ),
             );
             caps.insert(
@@ -690,7 +808,7 @@ impl AgentAdapter for AgyAdapter {
                 capability(
                     CapabilityState::Unsupported,
                     EvidenceLevel::Documented,
-                    Some("headless print mode has no live approval response path (§7.4)"),
+                    Some(ANSWER_APPROVAL_REASON),
                 ),
             );
             caps.insert(
@@ -698,96 +816,101 @@ impl AgentAdapter for AgyAdapter {
                 capability(
                     CapabilityState::Unsupported,
                     EvidenceLevel::EnvironmentTested,
-                    Some("headless print mode rejects /fork and has no --fork flag (FORK-POC-01)"),
+                    Some(NATIVE_FORK_REASON),
                 ),
             );
             return Ok(caps);
         }
 
-        let (state, evidence, reason) = if self.verified() {
-            (
-                CapabilityState::Supported,
-                EvidenceLevel::EnvironmentTested,
-                None,
-            )
-        } else {
-            (
-                CapabilityState::Unverified,
-                EvidenceLevel::ContractTested,
-                Some("this CLI version has not been environment-tested"),
-            )
+        // §7.1 판정 기준(H0 D11·D14): 같은 플랫폼의 통과 증거, 지금 보고된 버전, 그 기능에 필요한 사전 점검으로 정합니다.
+        let preflight = self.run_preflight(config, host_id).await;
+        let provider_version = preflight.report().cli_version;
+        let platform = preflight::host_platform();
+        // 버전을 읽지 못하면 어떤 증거와도 맞지 않아 `unverified`입니다.
+        let current = preflight.version.as_deref().unwrap_or("");
+        let judged_cap = |state, evidence_level, reason: Option<String>| Capability {
+            state,
+            provider_version: provider_version.clone(),
+            host_id: host_id.to_owned(),
+            checked_at: checked_at.clone(),
+            evidence_level,
+            reason,
         };
-        for name in [
-            capability_keys::MANAGED_RUN,
-            capability_keys::EVENT_STREAM,
-            capability_keys::CANCEL,
+
+        for (key, limits) in [
+            (capability_keys::MANAGED_RUN, None),
+            (capability_keys::EVENT_STREAM, None),
+            (capability_keys::CANCEL, None),
+            (capability_keys::NATIVE_RESUME, Some(NATIVE_RESUME_LIMITS)),
         ] {
-            caps.insert(name.into(), capability(state, evidence, reason));
+            let passed = self.passed_versions(key, &platform);
+            let report = preflight.report_for(key);
+            let state = judge(&passed, current, Some(&report));
+            let basis = judgment_basis(&passed, current, &platform, &report);
+            let reason = match (basis, limits) {
+                (Some(basis), Some(limits)) => Some(format!("{basis}; {limits}")),
+                (basis, limits) => basis.or(limits.map(str::to_owned)),
+            };
+            let level = if state == CapabilityState::Supported {
+                EvidenceLevel::EnvironmentTested
+            } else {
+                EvidenceLevel::ContractTested
+            };
+            caps.insert(key.into(), judged_cap(state, level, reason));
         }
+
         // Spec §7.6 (DEC-08, AGENT-05): 운영자 설정이 `hidden`(`DefaultCli`)이어도 Capability는
         // 표시 수단(`--app_data_dir=antigravity`)의 지원 여부를 나타냅니다.
         let vscode_listing = if !config.data_dir_option_supported {
-            capability(
+            judged_cap(
                 CapabilityState::Unsupported,
                 EvidenceLevel::EnvironmentTested,
                 Some(
-                    "--app_data_dir option is not accepted by this CLI version; VS Code conversation listing requires --app_data_dir=antigravity (§7.5, §7.6)",
-                ),
-            )
-        } else if self.verified() {
-            capability(
-                CapabilityState::Supported,
-                EvidenceLevel::EnvironmentTested,
-                Some(
-                    "listed uses --app_data_dir=antigravity to record in ~/.gemini/antigravity/conversation_summaries.db (google.google-antigravity 1.9.0 / agy 1.4.7); hidden omits --app_data_dir (~/.gemini/antigravity-cli) where login state is isolated per directory and Linux Remote SSH uses <app_data_dir>/antigravity-oauth-token (AGY-DATA-02, §7.6)",
+                    "--app_data_dir option is not accepted by this CLI version; VS Code conversation listing requires --app_data_dir=antigravity (§7.5, §7.6)".into(),
                 ),
             )
         } else {
-            capability(
-                CapabilityState::Unverified,
-                EvidenceLevel::ContractTested,
-                Some(
-                    "this CLI version has not been environment-tested for VS Code conversation listing (§7.6); hidden omits --app_data_dir (~/.gemini/antigravity-cli) where login state is isolated per directory (AGY-DATA-02)",
-                ),
-            )
+            let key = capability_keys::VSCODE_LISTING;
+            let passed = self.passed_versions(key, &platform);
+            let report = preflight.report_for(key);
+            let state = judge(&passed, current, Some(&report));
+            let basis = judgment_basis(&passed, current, &platform, &report);
+            let reason = match basis {
+                Some(basis) => Some(format!("{basis}; {VSCODE_LISTING_LIMITS}")),
+                None => Some(VSCODE_LISTING_LIMITS.to_owned()),
+            };
+            let level = if state == CapabilityState::Supported {
+                EvidenceLevel::EnvironmentTested
+            } else {
+                EvidenceLevel::ContractTested
+            };
+            judged_cap(state, level, reason)
         };
         caps.insert(capability_keys::VSCODE_LISTING.into(), vscode_listing);
-        caps.insert(
-            capability_keys::NATIVE_RESUME.into(),
-            capability(
-                CapabilityState::Unverified,
-                if self.verified() {
-                    EvidenceLevel::EnvironmentTested
-                } else {
-                    EvidenceLevel::ContractTested
-                },
-                Some(
-                    "Phase 0 --conversation experiment passed (PROV-05); resuming at a specific turn is unsupported, and P1 session ownership and invalid-session recovery pending",
-                ),
-            ),
-        );
+
+        // 수단이 없거나 계약과 맞지 않는 기능은 버전과 관계없이 `unsupported`입니다 (SB-01·02·06).
         caps.insert(
             capability_keys::SEND_INPUT.into(),
-            capability(
+            judged_cap(
                 CapabilityState::Unsupported,
                 EvidenceLevel::ContractTested,
-                Some("follow-up turns are serialized as resumed runs after result consumption (§7.4)"),
+                Some(SEND_INPUT_REASON.into()),
             ),
         );
         caps.insert(
             capability_keys::ANSWER_APPROVAL.into(),
-            capability(
+            judged_cap(
                 CapabilityState::Unsupported,
                 EvidenceLevel::Documented,
-                Some("headless print mode has no live approval response path; permissions are configured before start (§7.4)"),
+                Some(ANSWER_APPROVAL_REASON.into()),
             ),
         );
         caps.insert(
             capability_keys::NATIVE_FORK.into(),
-            capability(
+            judged_cap(
                 CapabilityState::Unsupported,
                 EvidenceLevel::EnvironmentTested,
-                Some("headless print mode rejects /fork and has no --fork flag (FORK-POC-01)"),
+                Some(NATIVE_FORK_REASON.into()),
             ),
         );
         Ok(caps)
@@ -808,7 +931,14 @@ impl AgentAdapter for AgyAdapter {
             ));
         }
         let launch = config.launcher.resolve(task, context)?;
-        let args = command_args(config, &launch, context)?;
+        // Task MCP가 없는 Run에서도 먼저 공통 인자를 검사해 불필요한 파일 쓰기를 막습니다.
+        // 주입 폴더는 버려질 때 지워지므로 시작 실패·경합에서도 Workspace에 남지 않습니다 (A1).
+        let injection = context
+            .task_mcp
+            .as_ref()
+            .map(|binding| Injection::prepare(binding, &launch.cwd))
+            .transpose()?;
+        let args = command_args(config, &launch, context, injection.as_ref())?;
         let handle = config
             .runtime
             .spawn(CommandSpec {
@@ -836,6 +966,7 @@ impl AgentAdapter for AgyAdapter {
             context.idempotency_key.clone(),
             Some(config.cli_version.clone()),
             handle,
+            injection,
             self.clock.clone(),
         );
         // 같은 키의 동시 요청이 경합하면 먼저 등록한 Run을 돌려주고 나중 프로세스는 끝냅니다.
@@ -874,10 +1005,7 @@ impl AgentAdapter for AgyAdapter {
         _input_id: &str,
         _text: &str,
     ) -> Result<(), AdapterError> {
-        Err(unsupported(
-            capability_keys::SEND_INPUT,
-            "follow-up turns are serialized as resumed runs after result consumption (§7.4)",
-        ))
+        Err(unsupported(capability_keys::SEND_INPUT, SEND_INPUT_REASON))
     }
 
     async fn answer_approval(
@@ -888,7 +1016,7 @@ impl AgentAdapter for AgyAdapter {
     ) -> Result<(), AdapterError> {
         Err(unsupported(
             capability_keys::ANSWER_APPROVAL,
-            "headless print mode has no live approval response path (§7.4)",
+            ANSWER_APPROVAL_REASON,
         ))
     }
 

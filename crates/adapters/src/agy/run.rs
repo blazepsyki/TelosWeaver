@@ -20,7 +20,10 @@ use telos_schema::{
 };
 use tokio::sync::Notify;
 
-use super::protocol::{StreamMapper, classify_error_message};
+use super::{
+    mcp::Injection,
+    protocol::{StreamMapper, classify_error_message},
+};
 use crate::{
     AdapterError,
     runtime::{
@@ -43,6 +46,7 @@ pub(crate) struct RunEntry {
     pub started: RunStarted,
     provider_version: Option<String>,
     handle: Arc<dyn ProcessHandle>,
+    injection: Mutex<Option<Injection>>,
     state: Mutex<RunState>,
     notify: Notify,
     cancel_requested: AtomicBool,
@@ -55,6 +59,7 @@ impl RunEntry {
         idempotency_key: String,
         provider_version: Option<String>,
         handle: Arc<dyn ProcessHandle>,
+        injection: Option<Injection>,
         clock: Clock,
     ) -> Arc<Self> {
         Arc::new(Self {
@@ -67,6 +72,7 @@ impl RunEntry {
             idempotency_key,
             provider_version,
             handle,
+            injection: Mutex::new(injection),
             state: Mutex::new(RunState {
                 events: Vec::new(),
                 native_session_id: None,
@@ -160,6 +166,7 @@ impl RunEntry {
     pub async fn supervise(self: Arc<Self>, grace: Duration) {
         let mut mapper = StreamMapper::new(self.provider_version.clone());
         let mut protocol_failed = false;
+        let mut continuation_stopped = false;
         let mut stderr_failure_kind: Option<FailureKind> = None;
 
         match self.handle.take_output() {
@@ -174,42 +181,63 @@ impl RunEntry {
                             stream: OutputStream::Stdout,
                             data,
                             ..
-                        } if !protocol_failed => match mapper.map_line(&data) {
-                            Ok(payloads) => {
-                                if let Some(id) = mapper.session_id() {
-                                    let mut state = self.state.lock().unwrap();
-                                    if state.native_session_id.is_none() {
-                                        state.native_session_id = Some(id.to_owned());
+                        } if !protocol_failed && !continuation_stopped => {
+                            let already_finished = mapper.turn_finished();
+                            match mapper.map_line(&data) {
+                                Ok(payloads) if already_finished => {
+                                    // Spec §7.3: 첫 Turn 완료 뒤에 Provider가 스스로 이어가는 출력은
+                                    // 기록하지 않고 프로세스를 끝냅니다.
+                                    if !payloads.is_empty() {
+                                        continuation_stopped = true;
+                                        let handle = self.handle.clone();
+                                        tokio::spawn(async move {
+                                            let _ = handle.terminate(grace).await;
+                                        });
                                     }
                                 }
-                                let cancelled = self.cancel_requested.load(Ordering::SeqCst);
-                                for payload in payloads {
-                                    match payload {
-                                        // Linux에서 SIGTERM 수신 시 내부 서버가 먼저 닫히며 출력하는
-                                        // 종료 직전 result(ERROR)는 취소로 귀결시킵니다 (PROV-08).
-                                        ProviderEventPayload::Error(_) if cancelled => {}
-                                        ProviderEventPayload::TurnFinished(
-                                            TurnFinishedPayload {
-                                                status: TurnStatus::Failed,
-                                                ..
-                                            },
-                                        ) if cancelled => {
-                                            self.push(ProviderEventPayload::TurnFinished(
-                                                TurnFinishedPayload {
-                                                    status: TurnStatus::Cancelled,
-                                                    reason: Some("cancelled".into()),
-                                                },
-                                            ));
+                                Err(_) if already_finished => {
+                                    continuation_stopped = true;
+                                    let handle = self.handle.clone();
+                                    tokio::spawn(async move {
+                                        let _ = handle.terminate(grace).await;
+                                    });
+                                }
+                                Ok(payloads) => {
+                                    if let Some(id) = mapper.session_id() {
+                                        let mut state = self.state.lock().unwrap();
+                                        if state.native_session_id.is_none() {
+                                            state.native_session_id = Some(id.to_owned());
                                         }
-                                        other => self.push(other),
+                                    }
+                                    let cancelled = self.cancel_requested.load(Ordering::SeqCst);
+                                    for payload in payloads {
+                                        match payload {
+                                            // Linux에서 SIGTERM 수신 시 내부 서버가 먼저 닫히며 출력하는
+                                            // 종료 직전 result(ERROR)는 취소로 귀결시킵니다 (PROV-08).
+                                            ProviderEventPayload::Error(_) if cancelled => {}
+                                            ProviderEventPayload::TurnFinished(
+                                                TurnFinishedPayload {
+                                                    status: TurnStatus::Failed,
+                                                    ..
+                                                },
+                                            ) if cancelled => {
+                                                self.push(ProviderEventPayload::TurnFinished(
+                                                    TurnFinishedPayload {
+                                                        status: TurnStatus::Cancelled,
+                                                        reason: Some("cancelled".into()),
+                                                    },
+                                                ));
+                                            }
+                                            other => self.push(other),
+                                        }
                                     }
                                 }
+                                Err(error) => {
+                                    protocol_failed = true;
+                                    self.fail_protocol(error.0, grace);
+                                }
                             }
-                            Err(error) => {
-                                protocol_failed = true;
-                                self.fail_protocol(error.0, grace);
-                            }
-                        },
+                        }
                         OutputEvent::Line {
                             stream: OutputStream::Stderr,
                             data,
@@ -262,6 +290,8 @@ impl RunEntry {
         let status = self.handle.wait().await;
         // 프로세스가 스스로 끝나도 남은 자식을 회수하고 그 결과를 받습니다. 이미 끝났으면 `Exited`입니다.
         let report = self.handle.terminate(Duration::ZERO).await;
+        // `process_exited`를 내기 전에 Workspace의 Task MCP 주입 플러그인 폴더를 정리합니다 (Spec §9.2, A1).
+        drop(self.injection.lock().unwrap().take());
         let cancelled = self.cancel_requested.load(Ordering::SeqCst);
 
         if !mapper.turn_finished() {
