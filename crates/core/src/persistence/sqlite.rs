@@ -1126,6 +1126,16 @@ impl Store for SqliteStore {
         )
     }
 
+    fn referenced_artifact_checksums(&self) -> Result<Vec<String>, StoreError> {
+        // `json_quote`로 JSON 문자열을 돌려받아 다른 조회와 같은 방식으로 읽습니다.
+        self.many(
+            "SELECT DISTINCT json_quote(json_extract(v.body, '$.checksum')) FROM artifact_versions v \
+             JOIN artifact_references r ON r.artifact_id = v.artifact_id AND r.version_id = v.version_id \
+             ORDER BY 1",
+            [],
+        )
+    }
+
     fn validation(&self, validation_id: &str) -> Result<Option<ValidationJob>, StoreError> {
         self.one(
             "SELECT body FROM validations WHERE validation_id = ?1",

@@ -1,7 +1,7 @@
 # TelosWeaver — 범용 멀티 에이전트 오케스트레이터 설계 및 기능 명세 (v1.5)
 
 > **프로젝트명:** TelosWeaver (`telos-weaver`)  
-> **문서 버전:** 1.5 (개정 1.5.14)  
+> **문서 버전:** 1.5 (개정 1.5.15)  
 > **작성일:** 2026-10-23  
 > **수정일:** 2026-11-17  
 > **문서 유형:** 제품 범위·아키텍처·실행 계약·기능 요구사항·개발 및 검증 계획  
@@ -47,6 +47,7 @@
 | v1.5.12 | 2026-11-16 | PH1-PERSIST 구현에서 정한 저장소 설계(REQ1-001): SQLite 단일 연결의 파일 독점과 내구성 설정, 백업 파일 규칙, 버전 규칙(새 기록 1), Plan·예산 장부의 저장소 관리 버전, Journal 항목을 만드는 쓰기와 만들지 않는 쓰기, Journal 종류 `WorkspaceChanged`·`BudgetChanged`·`UsageRecorded` 추가, 결정 적용·제어 이벤트의 Journal 전용 쓰기, 같은 멱등 키 재적용의 배치 전체 미적용, 잠금 인수 절차, Provider 원본 이벤트 저장, Journal 보존 범위(§14.1·§14.3·§19.6.2) |
 | v1.5.13 | 2026-11-17 | PH1-SCHED 구현에서 정한 Scheduler 설계(REQ1-002): 단일 처리 순서와 한 요청 한 배치, 등록 시 Ready/Blocked 판정과 거부 조건, 예산 장부의 Task 수 예약·소비, Run 시작 순서와 실행 의도 기록 시점, 동시성 계산과 대기열·위임의 즉시 거부, 잠금 해제 시점, 요청 없는 재실행 금지, 재시도·재작업 상한의 계산, 완료 판정과 부모·후속 Task 해제, 취소 전파와 늦은 결과 처리, 실행 시간·대기 기한, 요청 주체 확인(§9.4·§9.5), 재시작 대조 판정표와 대조 판단(§14.3), Scheduler·실행 감독·정책 Port 변경(§19.6.2) |
 | v1.5.14 | 2026-11-17 | Provider 사이에 같아야 하는 규칙(REQ1-003): Task MCP 자격 파일 경로를 넘기는 환경 변수(§9.2), Provider 승인 요청의 행위 낱말 5개와 마스터 위임 목록의 같은 낱말 사용, 인자 Digest 계산 규칙(§4.3), `capsule` 요청의 Capsule Version 필수와 Scheduler의 전달(§8.2) |
+| v1.5.15 | 2026-12-27 | PH1-ARTIFACT 구현에서 정한 규칙: 내용 저장 위치·임시 파일을 거친 등록·읽을 때 확인·정리 유예(§5.3), 보고 출력 등록의 경로·JSON·기본값 규칙과 출력 계약 검사, `task-output` 입력의 채택 결과 선택과 문제 판정(§10), 참조 Checksum 조회 `Store::referenced_artifact_checksums`(REQ1-004) |
 
 ## 목차
 
@@ -416,6 +417,8 @@ Artifact Version은 불변입니다. 작업 디렉터리의 변경 가능한 파
 **저장(H0 D2):** Artifact Version의 내용은 Core 상태 디렉터리(§14.1)의 `artifacts/` 아래에 내용 해시(SHA-256) 이름으로 저장하며, 같은 내용은 한 번만 저장합니다. Version 하나의 기본 상한은 64 MiB이며 설정으로 바꿀 수 있고, 상한을 넘으면 등록을 거부합니다.
 
 **표기와 참조(H0 계약):** `checksum`은 `sha256:<hex>`, 저장 위치는 `artifact://sha256/<hex>`이며 Version에 `sizeBytes`를 기록합니다. Version을 쓰는 곳(Run 입력·Task 결과·검증·승인)은 `ArtifactReference`로 기록하고, 참조가 남은 Version의 저장 내용은 정리하지 않습니다.
+
+**저장소 구현(PH1-ARTIFACT):** 내용은 `artifacts/sha256/<hex 앞 2자>/<hex>`에 둡니다. 등록은 `artifacts/tmp/`의 임시 파일로 복사하면서 해시를 계산하고 상한을 넘으면 중단한 뒤 이름을 바꿔 넣으므로, 쓰다 만 내용이 내용 주소로 보이지 않습니다. Version 기록과 참조는 Core DB(§14.1)에 둡니다. 읽을 때마다 전체 내용의 Checksum과 크기를 확인하고, 다르거나 내용이 없으면 손상으로 알립니다. 정리는 참조가 하나라도 남은 Version과 Checksum이 같은 내용을 지우지 않습니다. 등록 직후 참조를 붙이기 전의 내용을 지우지 않도록, 마지막 수정 뒤 유예 시간(기본 24시간)이 지나지 않은 내용도 남깁니다. 정리된 내용의 Version 기록은 이력으로 남고, 그 Version을 읽으면 손상으로 알립니다. 참조가 남은 Checksum 목록은 `Store::referenced_artifact_checksums`로 조회합니다(REQ1-004).
 
 ## 6. 실행 전 맥락과 입력 준비
 
@@ -882,6 +885,8 @@ P0부터 모든 쓰기 Workspace에 소유권 제어를 적용합니다. Git Wor
 **Workspace 계약(H0 계약 `workspace`):** Workspace 기록은 모드·Host·정규화 경로·Task Branch·소유 Task/Run·읽기 전용 여부와 상태(`Active`·`Retained`·`Cleaned`)를 가지며, 미완 Run·장애 조사·Artifact 참조가 남으면 `Retained`로 두고 자동 삭제하지 않습니다. `git-worktree`는 시작 때 Git 루트·Base Commit·Branch·staged/unstaged/untracked 목록(`GitBaseline`)을 기록합니다. 잠금은 Workspace·Session·이름 붙인 자원 단위이며 Writer는 다른 모든 잠금과, Reader끼리는 겹치지 않습니다. Diff는 Base·대상 Revision과 변경 파일 목록, 전체 Diff Artifact로 남깁니다. 원본 반영 요청은 승인된 Revision과 승인 ID를 묶고, Task MCP 주입 경로(`.agents/`)는 Diff·Artifact·반영에서 제외합니다.
 
 산출물의 이름·개수·형식 계약을 검사합니다. 큰 로그·Diff·바이너리는 메시지 본문 대신 Artifact로 참조하고 접근권·Checksum·Host를 확인합니다. 사용 중인 산출물과 미완 Run의 Workspace는 보존 규칙에 따라 정리하며 장애 조사 전에 자동 삭제하지 않습니다.
+
+**출력 등록과 입력 연결(PH1-ARTIFACT):** Worker가 보고한 출력(`ReportedOutput`)은 Task 계약에 있는 이름만 받습니다. 보고 전체를 먼저 검사하고 하나라도 맞지 않으면 아무것도 등록하지 않습니다. 파일 출력은 Workspace 상대 경로만 받습니다. 절대 경로·드라이브·`..`·Symlink로 Workspace 밖을 가리키거나 주입 경로(`.agents/`, 대소문자 무시) 안에 있으면 거부하고, 계약에 `relativePath`가 있으면 같은 경로여야 합니다. `structured` 종류나 `application/json` 출력은 JSON으로 읽혀야 합니다. 계약에 Content Type이 없으면 종류별 기본값을 쓰고, 파일 출력의 출처(`sourceRevision`)는 고정 Commit이 없으면 Workspace 상대 경로입니다. 출력 계약 검사는 필수 출력 누락·개수·종류·Content Type·계약에 없는 이름을 각각 알립니다. 입력 연결 `task-output`은 Producer Revision의 결과로 채택된(`task-result` 참조) Version 중 Output 이름이 같은 것을 고릅니다. 판정은 다음과 같습니다. 채택된 결과가 없으면 실행을 막는 `missing`입니다. 같은 Revision의 서로 다른 Run에서 채택됐으면 막는 `conflict`입니다. Producer가 더 새 Revision이면 막지 않는 `stale`입니다. 같은 이름의 연결이 여럿이면 막는 `conflict`입니다.
 
 ## 11. Validation·승인·재작업
 
