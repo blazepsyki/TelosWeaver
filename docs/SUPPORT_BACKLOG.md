@@ -46,7 +46,7 @@
 
 | ID | 대상 | 기능 | 상태 | 이유·근거 | 지원하려면 |
 |---|---|---|---|---|---|
-| SB-11 | Core | `capsule` 세션 모드 | 미구현 | Phase 0 정책·마스터 검증기가 거부(`integration/policy.rs`, `policy/validator.rs`). Claude Adapter는 새 세션으로 시작하고 `capsuleVersionId` 없는 요청을 거부하며 실환경 통과(2026-11-17, [PH1-CLAUDE 증거](phase-1/evidence/PH1-CLAUDE/README.md)). Codex·Antigravity Adapter도 새 세션으로 시작하고 `capsuleVersionId` 없는 요청을 거부하며 실환경 통과(2026-12-27, PH1-CODEX·PH1-AGY 증거). Core의 Capsule 조립(CONTEXT)과 정책 허용(MASTER)이 남음 | Capsule 문맥 조립(Spec §8.1)·정책 허용 구현 |
+| SB-11 | Core | `capsule` 세션 모드 | 미구현 | Phase 0 정책·마스터 검증기가 거부(`integration/policy.rs`, `policy/validator.rs`). Claude Adapter는 새 세션으로 시작하고 `capsuleVersionId` 없는 요청을 거부하며 실환경 통과(2026-11-17, [PH1-CLAUDE 증거](phase-1/evidence/PH1-CLAUDE/README.md)). Codex·Antigravity Adapter도 새 세션으로 시작하고 `capsuleVersionId` 없는 요청을 거부하며 실환경 통과(2026-12-27, PH1-CODEX·PH1-AGY 증거). Core의 Capsule 조립은 구현(2026-12-27, `LocalContextBuilder`: 지정 Capsule 조회, 기본 Capsule 생성, Resume·Fork 미지원 시 대체, [PH1-CONTEXT 증거](phase-1/evidence/PH1-CONTEXT/README.md)). 정책 허용(MASTER)과 Launcher 연결(HOST)이 남음 | Capsule 문맥 조립(Spec §8.1)·정책 허용 구현 |
 | SB-12 | Core(Windows) | 정상 종료 신호 | 미구현 | 취소 시 stdin을 닫고 유예 뒤 Job 강제 종료(통합 증거 §7.4) | Windows 정상 종료 수단 설계(P1-5) |
 | SB-13 | Core(Linux) | Local API 다른 사용자 접근 거부, `XDG_RUNTIME_DIR` 없는 대체 경로 | 미검증 | 권한(0600/0700)만 확인(통합 증거 §9.3) | 다른 사용자 계정·변수 미설정 환경에서 시험 |
 | SB-14 | Core(Linux) | Core와 감시 프로세스 동시 유실, 종료할 수 없는 프로세스, PID Namespace | 범위 밖 | REQ-023 한계(통합 증거 §9.9) | 필요 시 cgroup 등 별도 설계 |
