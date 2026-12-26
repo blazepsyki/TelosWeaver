@@ -68,7 +68,7 @@ Spec §19.6.2와 배정표 §5에 따라 §18의 P0 항목·혼합 단계 항목
 | COMM-05 | 전달·실행·검증을 별도 상태·UI로 구분 | EXT, HOST | C·E | W·R | 부분. C W·L: Receipt 상태(queued·delivered·expired)를 접수와 분리해 돌려줌(`phase1_api::rn_send_*`, `client::controlled_send_replay_expiry_and_disconnect`). 확장(`a85a605`): `telos.rnSend`가 접수(messageId)와 Receipt 상태·사유를 따로 보여 주고 RN 노드 아래 최근 Receipt 20개를 "완료" 없이 표시(단위 `rn.test.cjs` W·L, Extension Host 명령 등록 W). 실제 화면 E 미확인(W·R, OD-23) |
 | COMM-07 | RPC 중복·TTL 검사 (P1 종단 시험 제외) | RN | C·I | W | 충족. C·I W·L: `client::controlled_send_replay_expiry_and_disconnect`(같은 키 한 번 전달, 다른 본문 충돌, TTL 범위·만료), `phase1_api::rn_send_*`(API 재시도 시 최초 접수 시각 유지, 충돌 `conflict`) |
 | COMM-08 | Fork/RPC 비호환 오류와 Degraded 표시 | RN, EXT | C·E | W | 부분. C W·L: `client::incompatible_or_degraded_health_never_reports_available`, `phase1_api::rn_methods_report_unavailable_*`(Health `rn` Degraded와 이유). 확장(`a85a605`): `rnDisplay`가 unavailable·degraded 사유를 `rn.status.message` → Health detail 순으로 표시(단위 W·L, 실 Core에서 `rn:degraded` 수신 W·L). 실제 화면 E 미확인 |
-| COMM-10 | Artifact 참조 원칙 (P1 Attached 제외) | ARTIFACT, RN | C | W | 부분. C W·L: Artifact 참조 원칙은 `artifact_*`. RN 쪽 미구현 |
+| COMM-10 | Artifact 참조 원칙 (P1 Attached 제외) | ARTIFACT, RN | C | W | 충족. C W·L: Artifact 참조 원칙은 `artifact_*`. RN: `rn.send`의 `artifacts`(16개까지)를 Core가 보내기 전에 확인(`phase1_api::rn_send_checks_artifact_references_before_reaching_rn`), 실제 Fork로 참조만 CLI 메일함에 한 번 도착(`rn_send_through_the_api_reaches_a_cli_mailbox_once`, W·L), Fork 저장·멱등 충돌·이전 DB 호환(Fork 시험 W 211·L 219). Spec v1.5.27 |
 
 ### 1.4 Workspace·Artifact·Validation (§18.4)
 
