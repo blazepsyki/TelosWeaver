@@ -12,8 +12,8 @@
 //!   알리고, `human` 검증에 걸린 승인은 검증 판정까지 확정합니다.
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
-    time::Duration,
+    sync::{Arc, Mutex, OnceLock},
+    time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
 use async_trait::async_trait;
@@ -29,9 +29,9 @@ use telos_schema::{
         Intervention, InterventionAnswer, InterventionKind, InterventionsAnswerParams,
         InterventionsListResult, JournalSubscribeParams, MAX_ARTIFACT_READ_BYTES, PlanRef,
         PlansCancelParams, PlansCreateParams, PlansCreateResult, PlansInspectResult,
-        PlansMessageParams, PlansMessageResult, RnStatusResult, RunRef, RunsCancelParams,
-        RunsCancelResult, RunsInspectResult, TaskRef, TasksCancelParams, TasksInspectResult,
-        TasksToolParams,
+        PlansMessageParams, PlansMessageResult, RnSendParams, RnSendResult, RnStatusResult, RunRef,
+        RunsCancelParams, RunsCancelResult, RunsInspectResult, TaskRef, TasksCancelParams,
+        TasksInspectResult, TasksToolParams,
     },
     args_digest,
 };
@@ -42,7 +42,7 @@ use super::backend::{
 use crate::{
     artifact::ArtifactStore,
     execution::{api_error, new_id},
-    integration::Phase1Core,
+    integration::{Phase1Core, RnService},
     master::{PlanController, PlanDeps, PlanSettings, questions},
     mcp::TaskMcpService,
     persistence::{StateWrite, Store, WriteBatch},
@@ -64,6 +64,24 @@ pub struct Phase1Api {
     plan_settings: PlanSettings,
     /// Plan별 마스터 Turn 직렬화
     turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Daemon이 띄운 RN 연결 (§12.3). 없으면 `rn.status`는 연결 안 됨, `rn.send`는 `unavailable`입니다.
+    rn: OnceLock<Arc<RnService>>,
+}
+
+fn from_rn(e: telos_rn_client::ClientError) -> ApiError {
+    use telos_rn_client::ClientError as E;
+    use telos_schema::rn::RnErrorCode as R;
+    let code = match &e {
+        E::Rejected(r) => match r.code {
+            R::IdempotencyConflict => ApiErrorCode::Conflict,
+            R::InvalidParams | R::Expired => ApiErrorCode::InvalidRequest,
+            R::IdentityMismatch | R::Refused | R::Unauthenticated => ApiErrorCode::Forbidden,
+            R::NotFound => ApiErrorCode::NotFound,
+            _ => ApiErrorCode::Unavailable,
+        },
+        _ => ApiErrorCode::Unavailable,
+    };
+    api_error(code, &e.to_string())
 }
 
 fn store_error<E: std::fmt::Debug>(e: E) -> ApiError {
@@ -155,7 +173,86 @@ impl Phase1Api {
             host_id,
             plan_settings,
             turns: Mutex::new(HashMap::new()),
+            rn: OnceLock::new(),
         }
+    }
+
+    /// Daemon이 띄운 RN을 붙입니다. 한 번만 붙일 수 있습니다.
+    pub fn attach_rn(&self, rn: Arc<RnService>) {
+        let _ = self.rn.set(rn);
+    }
+
+    /// `rn.status` (§12.1·§12.3, RN-02, COMM-01·08). 요청마다 지금 연결을 조회합니다(재시작 뒤 새 연결).
+    async fn rn_status(&self) -> RnStatusResult {
+        let Some(rn) = self.rn.get() else {
+            return RnStatusResult {
+                available: false,
+                health: None,
+                message: Some("RN is not configured for this core".into()),
+            };
+        };
+        match rn.client() {
+            Some(client) => client.rn_status().await,
+            None => RnStatusResult {
+                available: false,
+                health: None,
+                message: rn.component().detail,
+            },
+        }
+    }
+
+    /// `rn.send` (§12.2, RN-03, COMM-03·07, SAFE-11·14). 최초 접수 시각을 보내기 전에 저장하고, 같은 키의 재시도는
+    /// 그 시각을 다시 써서 같은 기한·같은 Envelope가 되게 합니다. 접수는 실행 권한이나 Task 결과가 아닙니다.
+    async fn rn_send(&self, p: RnSendParams) -> Result<Value, ApiError> {
+        let digest =
+            args_digest(&json!({"endpoint": p.endpoint, "text": p.text, "ttlSecs": p.ttl_secs}));
+        if let Some(previous) = self.replay("rn.send", &p.idempotency_key, &digest)? {
+            // 전달 상태는 바뀔 수 있으니 RN에 최신 Receipt를 묻고, 묻지 못하면 저장한 결과를 돌려줍니다.
+            if let (Some(client), Ok(mut stored)) = (
+                self.rn.get().and_then(|rn| rn.client()),
+                serde_json::from_value::<RnSendResult>(previous.clone()),
+            ) && let Ok(receipt) = client.status(&stored.message.message_id).await
+            {
+                stored.receipt = Some(receipt);
+                return serialized(stored);
+            }
+            return Ok(previous);
+        }
+        if p.endpoint.host_id != self.host_id {
+            return Err(api_error(
+                ApiErrorCode::Forbidden,
+                "rn.send only reaches endpoints on this host",
+            ));
+        }
+        let client = self
+            .rn
+            .get()
+            .and_then(|rn| rn.client())
+            .ok_or_else(|| api_error(ApiErrorCode::Unavailable, "RN is not connected"))?;
+        let admitted_ms = match self.replay("rn.send.admitted", &p.idempotency_key, &digest)? {
+            Some(record) => record
+                .get("admittedAtMs")
+                .and_then(Value::as_u64)
+                .ok_or_else(|| store_error("admission record has no admittedAtMs"))?,
+            None => {
+                let now = SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .map_err(store_error)?
+                    .as_millis() as u64;
+                self.remember(
+                    "rn.send.admitted",
+                    &p.idempotency_key,
+                    &digest,
+                    &json!({"admittedAtMs": now}),
+                )?;
+                now
+            }
+        };
+        let admitted_at = UNIX_EPOCH + Duration::from_millis(admitted_ms);
+        let result = client.rn_send(&p, admitted_at).await.map_err(from_rn)?;
+        let value = serialized(result)?;
+        self.remember("rn.send", &p.idempotency_key, &digest, &value)?;
+        Ok(value)
     }
 
     pub fn core(&self) -> &Arc<Phase1Core> {
@@ -344,6 +441,9 @@ impl Phase1Api {
                 detail: None,
             },
         ];
+        if let Some(rn) = self.rn.get() {
+            components.push(rn.component());
+        }
         let agents = self.core.catalog.agents();
         for agent in &agents {
             components.push(ComponentHealth {
@@ -904,11 +1004,9 @@ impl ApiBackend for Phase1Api {
             ApiMethod::RunsCancel => self.runs_cancel(params(value)?).await,
             ApiMethod::InterventionsList => self.interventions_list(params(value)?),
             ApiMethod::InterventionsAnswer => self.interventions_answer(params(value)?).await,
-            ApiMethod::RnStatus => serialized(RnStatusResult {
-                available: false,
-                health: None,
-                message: Some("RN is not connected to the Phase 1 core yet".into()),
-            }),
+            ApiMethod::RnStatus if value == json!({}) => serialized(self.rn_status().await),
+            ApiMethod::RnStatus => Err(invalid_params()),
+            ApiMethod::RnSend => self.rn_send(params(value)?).await,
             // `runs.start`는 Phase 0 직접 실행입니다. Phase 1은 Plan·Task로 실행합니다.
             _ => Err(unsupported()),
         }

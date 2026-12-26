@@ -61,6 +61,17 @@ fn real_daemon_xdg_permissions_auth_health_phase1_methods_and_cleanup() {
     let token_path = root.join("state/telos-weaver").join(&key).join("api-token");
     println!("temporary={} projectKey={key}", root.display());
     assert!(!socket.exists());
+    // RN은 Host 설정 `rnExecutable`이 있을 때만 Daemon이 띄웁니다 (§12.3). 실행 파일이 주어지면 함께 확인합니다.
+    let rn = std::env::var_os("TELOS_RN_EXECUTABLE").map(PathBuf::from);
+    if let Some(rn) = &rn {
+        let dir = root.join("config/telos-weaver");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(
+            dir.join("config.toml"),
+            format!("rnExecutable = {:?}\n", rn.to_str().unwrap()),
+        )
+        .unwrap();
+    }
     let mut daemon = Daemon(
         Command::new(env!("CARGO_BIN_EXE_telos-weaver"))
             .args(["serve", "--project-root"])
@@ -136,6 +147,16 @@ fn real_daemon_xdg_permissions_auth_health_phase1_methods_and_cleanup() {
             Some(&json!("ok")),
             "{name}"
         );
+    }
+    let rn_component = components.iter().find(|c| c["name"] == "rn").unwrap();
+    let rn_status = call(&mut stream, "rn.status", json!({}));
+    println!("rn={rn_component} rnStatus={rn_status}");
+    if rn.is_some() {
+        assert_eq!(rn_component["status"], "ok", "{rn_component}");
+        assert_eq!(rn_status["result"]["available"], true, "{rn_status}");
+    } else {
+        assert_eq!(rn_component["status"], "degraded", "{rn_component}");
+        assert_eq!(rn_status["result"]["available"], false, "{rn_status}");
     }
     // Phase 1 runs through plans and tasks; direct `runs.start` is Phase 0 only.
     let mut task = task_spec();

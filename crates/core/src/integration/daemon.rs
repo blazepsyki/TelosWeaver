@@ -18,7 +18,7 @@ use telos_schema::{
     api::{normalize_project_root, project_key},
 };
 
-use super::{Phase1Core, Phase1Options, discover, phase1_adapters};
+use super::{Phase1Core, Phase1Options, RnLaunch, RnService, discover, phase1_adapters};
 use crate::{
     api::{ApiServer, ApiServerConfig, PHASE1_API_PROTOCOL_VERSION, Phase1Api},
     config::{ConfigService, user_config_path},
@@ -45,6 +45,7 @@ pub struct Phase1Daemon {
     pub discoveries: Vec<CliDiscovery>,
     pub notes: Vec<String>,
     pub state_dir: PathBuf,
+    pub rn: Arc<RnService>,
 }
 
 fn env_dir(name: &str) -> Option<PathBuf> {
@@ -221,7 +222,7 @@ impl Phase1Daemon {
             &board,
             &LaunchDefaults::default(),
             &discoveries,
-            runtime,
+            runtime.clone(),
         )
         .await;
         let core = Phase1Core::open(Phase1Options {
@@ -254,6 +255,41 @@ impl Phase1Daemon {
             settings,
         ));
         Phase1Api::watch_provider_approvals(&api);
+        // RN은 Host 설정 `rnExecutable`이 있을 때만 띄웁니다. 상태 폴더는 프로젝트별 상태 폴더 아래 `rn`입니다(§12.3·§12.5).
+        // RN 장애는 실행 감독과 무관합니다(SAFE-12): Managed Run의 추적·취소·결과 보존은 그대로입니다.
+        let rn_executable = api
+            .core()
+            .settings
+            .resolve(&root)
+            .ok()
+            .and_then(|(config, _)| {
+                config
+                    .settings
+                    .into_iter()
+                    .find(|s| s.key == "rnExecutable")
+                    .and_then(|s| s.value.as_str().map(PathBuf::from))
+            });
+        let rn = match rn_executable {
+            Some(executable) => {
+                let codex_bin = discoveries
+                    .iter()
+                    .find(|d| d.provider_id == telos_adapters::codex::PROVIDER_ID)
+                    .and_then(CliDiscovery::found)
+                    .map(|cli| PathBuf::from(&cli.executable_path));
+                RnService::start(
+                    RnLaunch {
+                        executable,
+                        home: state_dir.join("rn"),
+                        host_id: options.host_id.clone(),
+                        codex_bin,
+                    },
+                    runtime,
+                )
+                .await
+            }
+            None => RnService::not_configured(runtime),
+        };
+        api.attach_rn(rn.clone());
         let mut config = ApiServerConfig::new(root);
         config.state_base = Some(state_base);
         let server = ApiServer::start(config, api.clone())
@@ -268,6 +304,7 @@ impl Phase1Daemon {
             discoveries,
             notes,
             state_dir,
+            rn,
         })
     }
 
@@ -276,6 +313,7 @@ impl Phase1Daemon {
     pub async fn shutdown(self, timeout: Duration) -> Result<Vec<String>, String> {
         let closed = self.server.shutdown().await;
         let unconfirmed = self.api.core().host.shutdown(timeout).await;
+        self.rn.shutdown().await;
         closed.map_err(|e| format!("Local API shutdown failed: {e}"))?;
         Ok(unconfirmed)
     }

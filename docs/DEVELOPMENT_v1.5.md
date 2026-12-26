@@ -1,7 +1,7 @@
 # TelosWeaver — 범용 멀티 에이전트 오케스트레이터 설계 및 기능 명세 (v1.5)
 
 > **프로젝트명:** TelosWeaver (`telos-weaver`)  
-> **문서 버전:** 1.5 (개정 1.5.23)  
+> **문서 버전:** 1.5 (개정 1.5.24)  
 > **작성일:** 2026-10-23  
 > **수정일:** 2026-12-27  
 > **문서 유형:** 제품 범위·아키텍처·실행 계약·기능 요구사항·개발 및 검증 계획  
@@ -56,6 +56,7 @@
 | v1.5.21 | 2026-12-27 | Provider 승인 요청의 현재 처리: 요청마다 `action` 승인 기록, 답의 `decide` 기록과 허용의 전달 직전 `consume` 재확인, 기한(기본 30분, OD-35) 만료 시 거부, Run 종료·Core 재시작 때 남은 기록 철회, 마스터가 결정할 수 있는 요청이면 마스터 Turn 자동 시작(§4.3, SB-27) |
 | v1.5.22 | 2026-12-27 | Claude 실행 중 승인은 실행 설정으로 켜며 기본은 끔(OD-36), 마스터 알림 문장에 남은 시간(§4.3) |
 | v1.5.23 | 2026-12-27 | 저장 전 비밀정보 마스킹의 Phase 1 범위와 방식: Provider 이벤트·검증 명령 로그, Core가 아는 비밀 값과 흔한 형식, `[masked:<종류>]` 표시(§15.1, SAFE-04, OD-37) |
+| v1.5.24 | 2026-12-27 | Phase 1 RN: `rn.send`의 대상(같은 Host의 CLI 메일함, `pull`), 최초 접수 시각 저장과 기한 고정, 발신자·멱등 키 Digest로 정하는 RN ID(§12.2). 독립 설치 도구의 소유 기록·Backup·Diff·복원 조건(§12.3). Phase 1 Daemon은 Host 설정 `rnExecutable`이 있을 때 RN을 띄움(§12.3, PH1-RN) |
 
 ## 목차
 
@@ -987,16 +988,19 @@ Envelope는 messageId·taskId·runId·correlationId·idempotencyKey, 송수신�
 
 전달 재시도와 작업 재실행은 다릅니다. 같은 키의 다른 내용을 거부하고 중복·만료를 검사합니다. 사람이 읽는 주소는 영구 Session ID가 아니므로 재바인딩되면 자동 전송을 보류합니다.
 
+Phase 1 Local API `rn.send`(v1.5.24): 대상은 같은 Host에서 RN에 연결한 CLI 메일함으로 제한하고 `pull`로 보냅니다. Core는 같은 멱등 키의 첫 요청에서 접수 시각을 보내기 전에 저장하고, 기한은 그 시각에 TTL(1초~604800초)을 더해 고정합니다. 응답을 잃은 재시도도 같은 시각을 써서 같은 Envelope가 됩니다. RN의 messageId·correlationId·idempotencyKey는 발신자(Core 메일함)와 API 멱등 키의 Digest입니다. 같은 키의 재요청은 저장한 결과에 RN의 최신 Receipt를 붙여 돌려줍니다. 접수·전달은 실행 권한이나 Task 결과가 아닙니다(SAFE-11·14).
+
 Attached Session은 Core가 소유하지 않을 수 있습니다. 구조화 결과는 인증된 `report_task_result` 등으로 회수하고 자연어 응답은 검토 대상으로 다룹니다. RN의 수신 승인은 도구 실행 승인을 대체하지 않습니다.
 
 ### 12.3 설치·업데이트·장애
 
 - 유지·도입하기로 확정한 자체 Task MCP와 RN MCP/Hook의 이름·책임을 구분합니다. 기존 등록과 충돌을 확인하고 설정 Diff·Backup·변경 소유권을 기록합니다. RN의 `setup`이 하는 에이전트 설정 변경(MCP 서버·Hook 등록)은 사용자가 명시적으로 실행할 때만 적용합니다. Phase 0 시험에서는 적용 직전에 사용자 확인을 받고, 설정 파일 Backup·Diff를 증거에 남기며 시험 후 되돌립니다. 자동 서비스 등록(시작 프로그램·launchd·systemd)은 사용하지 않습니다.
 - 제거 시 자신이 추가한 항목만 정리하고 설치 후 사용자 변경도 보존합니다. 원본 설정을 일괄 복원해 나중 변경을 지우지 않습니다.
+- 독립 RN 설치 도구(`telos-rn setup`)는 RN 상태 폴더 아래에 에이전트별 변경 내역(Diff)과 설정 원문 Backup, 항목별 소유 기록(`InstalledSetting`, 소유자 `rn-fork`)을 남깁니다. Hook 배열에서는 이벤트별 등록 그룹 전체를 비교합니다. 설치 직후 파일과 바이트가 같을 때만 검증된 원문을 복원하고, 아니면 일치한 소유 항목만 제거합니다. 같은 항목을 Core 설치 기록과 독립 설치 도구가 동시에 관리하지 않습니다(v1.5.24).
 - Upstream 변경은 필요한 수정만 검토하여 선택적으로 반영합니다. 원본 SHA와 변경 출처를 보존하고 통합 Branch에서 Diff·의존성·제거 경로 재유입 검토, Build·Contract Test·Windows/Linux 시험 후 검증된 Fork SHA로 배포합니다. 전체 Upstream 병합이나 원본 자동 업데이트를 기본 갱신 수단으로 사용하지 않습니다.
 - upstream_tag·upstream_commit·fork_commit·rpc_schema_version·Build Target/시각, Patch Inventory를 남깁니다. DB Migration·Backup·Rollback과 원본·의존 패키지의 배포 고지 조건도 확인합니다.
 - RN 정지는 통신을 Degraded로 표시합니다. Managed Run 추적·취소·결과 보존은 Supervisor가 지속합니다. 신규 실행은 해당 Task가 통신을 필수로 요구하는지에 따라 판단합니다.
-- Phase 0에서는 Core가 RN을 직접 띄웁니다(§12.5 "Core 연결 (Phase 0)"). 예기치 않게 종료되면 간격을 늘려 최대 3회 다시 시작하고, 그래도 실패하면 RN 구성 요소를 Degraded로 둔 채 Core는 계속 동작합니다. Core가 정지하면 자신이 띄운 RN도 정지합니다.
+- Phase 0에서는 Core가 RN을 직접 띄웁니다(§12.5 "Core 연결 (Phase 0)"). Phase 1 Daemon은 Host 설정 `rnExecutable`이 있을 때 같은 방식으로 프로젝트별 상태 폴더 아래 `rn`에 띄우고, 없으면 `core.health`의 `rn`을 Degraded(설정 안 됨)로 둡니다(v1.5.24). 예기치 않게 종료되면 간격을 늘려 최대 3회 다시 시작하고, 그래도 실패하면 RN 구성 요소를 Degraded로 둔 채 Core는 계속 동작합니다. Core가 정지하면 자신이 띄운 RN도 정지합니다.
 - Agy Attached는 탐지·정체성·공식 전달·응답·동시 사용·업데이트 호환의 PoC로 Go/Conditional Go/No-go를 판정하고 Managed 실행과 분리합니다.
 
 ### 12.4 RN Fork의 유지·제거·대체 정책
