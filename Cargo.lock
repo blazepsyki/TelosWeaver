@@ -582,6 +582,7 @@ dependencies = [
  "telos-rn-client",
  "telos-schema",
  "tokio",
+ "toml",
  "windows-sys",
 ]
 
