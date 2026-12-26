@@ -1,7 +1,7 @@
 # TelosWeaver — 범용 멀티 에이전트 오케스트레이터 설계 및 기능 명세 (v1.5)
 
 > **프로젝트명:** TelosWeaver (`telos-weaver`)  
-> **문서 버전:** 1.5 (개정 1.5.18)  
+> **문서 버전:** 1.5 (개정 1.5.19)  
 > **작성일:** 2026-10-23  
 > **수정일:** 2026-12-27  
 > **문서 유형:** 제품 범위·아키텍처·실행 계약·기능 요구사항·개발 및 검증 계획  
@@ -51,6 +51,7 @@
 | v1.5.16 | 2026-12-27 | PH1-WORKSPACE 구현 규칙: 모드별 위치·잠금·다시 쓰기, 고정과 Diff Artifact, 승인 Revision 반영 방식(꺼낸 Branch와 꺼내지 않은 Branch), 원본 읽기 잠금, 정리와 Branch 보존(§10). PH1-CONFIG 구현 규칙: 파일 크기·필드별 합성·상속과 초기화, 권한 교집합의 출처, Digest 계산, 설치 기록 형식·잠금·같은 값 처리(§13.1) |
 | v1.5.17 | 2026-12-27 | PH1-CONTEXT 구현 규칙: Snapshot의 환경·지침·입력·설정 출처와 차단 판정, Capsule 지정·기본 생성, Prompt의 지침·자료 구분과 본문 상한(§6.1). Run별 최종 설정 `ContextSnapshot.resolvedConfig`(REQ1-005) |
 | v1.5.18 | 2026-12-27 | PH1-HOST·PH1-MASTER H1 범위 구현 규칙: 마스터 Turn은 제어용 Task의 새 Revision이고 Core만 준비, 결정 집행의 멱등 범위·현재 마스터 Run 확인·집행 kind(§4.1). 실행 시작의 설정 Digest 비교·실행 폴더·Prompt 구성, 이벤트 검사와 누적 상한, 성공 Run의 출력 수집과 출력 계약 미충족 실패(§7.3). Adapter에 Native Session ID 전달(§8.1). 프로세스 증거가 없을 때의 재시작 처리(§14.3). `Scheduler::prepare_control_turn`(REQ1-006, §4.1) |
+| v1.5.19 | 2026-12-27 | PH1-MCP·PH1-VALIDATION·PH1-HOST(H2 일부) 구현 규칙: Task MCP 자격 파일 내용·폐기·멱등 범위·취소 범위·보고 Artifact, stdio 하위 명령의 도구 목록과 오류 표시(§9.2). 이름 붙인 명령의 이중 허용 검사·고정 Revision 임시 Worktree·판정 분류·근거 Artifact, 사용자 전용 `human` 검증(§11.1). 승인 요청의 정책 Digest 고정·마스터 결정 제한·소비 직전 재검사·철회 기록(§11.2). Local API `1.0`의 버전 고정·연결 범위별 메서드 제한·Phase 1 메서드 동작·느린 구독자 처리, `serve` 기본값과 Daemon 구성(§17). `PHASE1_API_PROTOCOL_VERSION`(REQ1-007, §17) |
 
 ## 목차
 
@@ -823,6 +824,8 @@ MCP 인자의 Task ID만으로 호출자를 신뢰하지 않습니다. Core가 �
 
 **도구 계약(H0 계약 `mcp`):** `delegate_task`는 권한·예산·완료 정책 Profile을 입력으로 받지 않고 Core가 부모의 남은 범위 안에서 정합니다. 등록은 항상 비동기이며 `waitForResult`가 참이면 호출자를 `WaitingChild`로 둡니다. `report_task_result`는 Workspace 안 파일 경로 또는 본문으로 출력을 보고하고, Core가 경로 범위·소유권·출력 계약을 검사해 불변 Artifact로 등록합니다. `cancel_task`의 접수와 실제 정지는 구분합니다. Run 단위 허용 범위(Project·Plan·호출 Task/Run·허용 도구·남은 자식 수·만료)는 Core만 보관하며, 연결 자격 파일은 현재 사용자만 읽을 수 있게 만들고 Run 종료 때 폐기합니다. 지금 실행할 수 없는 위임은 `unavailable` 오류로 즉시 거부하고 무한 대기하지 않습니다. Adapter에는 `RunContext.taskMcp`(서버 이름·명령·자격 파일 경로)로 전달합니다.
 
+**Task MCP 구현(PH1-MCP):** Core는 Run을 시작할 때 상태 디렉터리 `task-mcp/<Run ID>.json`에 연결 자격(`endpoint`·`protocolVersion`·`runId`·32바이트 임의 토큰)을 현재 사용자 전용으로 쓰고, Run이 끝나면 파일과 토큰을 함께 폐기합니다. 폐기된 자격의 연결과 새 연결은 `unauthenticated`입니다. 서버 이름은 `telos`, 명령은 Core 실행 파일의 `task-mcp` 하위 명령입니다. 바꾸는 도구(`delegate_task`·`cancel_task`·`report_task_result`)는 `(Run ID, 멱등 키)` 범위로 멱등하며, 같은 키에 다른 인자는 충돌로 거부합니다. `cancel_task`는 호출 Run의 Task가 위임한 자손만 대상으로 하고 그 밖은 `out_of_scope`입니다. `report_task_result`는 출력을 등록하면서 보고 전체를 `task-report` JSON Artifact로 남기고, Run 종료 때 출력 수집은 이미 보고된 이름을 다시 등록하지 않으며 `task-report`는 출력 계약 개수에 넣지 않습니다. stdio 하위 명령은 MCP `initialize`·`ping`·`tools/list`·`tools/call`을 처리하고, 도구 입력 Schema는 공통 Schema의 `Mcp*Input`에서 가져옵니다. 도구 오류는 `isError` 결과로, 모르는 도구는 JSON-RPC `-32602`로 답합니다.
+
 ### 9.3 동기 대기와 교착 방지
 
 `delegate_task`는 비동기 등록입니다. 동기 이용은 Core의 `WaitingChild`로 추적하고 무제한 상태 조회를 반복시키지 않습니다.
@@ -920,6 +923,8 @@ P0부터 모든 쓰기 Workspace에 소유권 제어를 적용합니다. Git Wor
 
 **검증 Job(H0 계약 `ValidationJob`):** 상태는 `Queued`·`Running`·`Cancelling`·`Cancelled`·`Finished`이며, 판정(`passed`·`failed`·`error`·`inconclusive`·`skipped`)은 `Finished`에 기록합니다. Job은 시작 때의 계약 Revision과 대상 Artifact Version을 고정하고, 근거 로그·보고서는 Artifact로 연결합니다. `command` 검증의 매개변수는 `{command: <등록 이름>, args}`만 받습니다.
 
+**검증 구현(PH1-VALIDATION):** `command` 검증은 설정 `commands.<이름>`에 등록되어 있고 실효 권한 `permissions.commands`도 허용한 명령만 실행하며, 추가 인자는 그 명령이 허용한 것만 받습니다. 셸을 거치지 않습니다. 시작 때 현재 Task Revision과 대상 Artifact가 그 Revision 소속이고 검증 대상 출력 이름을 모두 덮는지 확인하고, 대상에 고정 Commit이 있으면 상태 디렉터리 `validation-worktrees/<검증 ID>`에 그 Revision을 분리 Worktree로 꺼내 실행한 뒤 지웁니다. 서로 다른 Revision이 섞이거나 쓰기 Worktree 대상에 고정 Commit이 없으면 거부합니다. 판정은 정상 종료 코드 0이고 출력 읽기·근거 저장이 모두 성공했을 때만 `passed`, 0이 아닌 종료 코드는 `failed`, 시간 초과는 `inconclusive`, 실행 파일 없음·시작 실패·Worktree 준비 실패·출력 오류·근거 저장 실패·비정상 종료는 `error`입니다. 명령 출력 로그와 실행 보고서(명령·인자·Revision·대상·종료 코드·판정·시각)를 근거 Artifact로 연결합니다. `file`·`checksum`·`schema`(JSON 해석과 기본 형식·필수 키) 검증을 함께 제공하고, `assertion`·`ai-review`·`visual`·`custom`은 P1이므로 시작 때 거부합니다. `human` 검증은 사용자 전용 결과 검토 승인을 요청하고 Task를 사용자 대기로 두며, 사용자 결정으로만 판정을 확정합니다.
+
 표준 시각 검증 확장은 P1입니다. P0의 특정 작업이 시각 검증을 요구하면 기존 도구나 사용자 검토로 증거를 확보하고, 이미지 존재만으로 검토 완료 처리하지 않습니다. 전용 편집기는 만들지 않습니다.
 
 ### 11.2 승인 대상 고정
@@ -931,6 +936,8 @@ P0부터 모든 쓰기 Workspace에 소유권 제어를 적용합니다. Git Wor
 Validation Contract가 `human`으로 명시한 검사는 실제 사용자 판단을 요구하므로 마스터가 대신 통과시키지 않습니다. 일반적인 마스터 검토·완료 판단과 사용자 전용 검사를 구분하고 작업 시작 시 선택한 정책을 고정합니다.
 
 **승인 기록(H0 계약 `ApprovalDecision`):** 종류(`plan`·`result-review`·`action`), Plan·Task·Run, 계약 Revision, 대상 Version 목록, 행위(`action`·`target`·`argsDigest`), 결정 주체(`user` 또는 `master`), 답(allow/deny), 사용자 전용 여부, Policy Revision, 기한, 상태(`Pending`·`Granted`·`Denied`·`Expired`·`Revoked`·`Consumed`)를 저장합니다. 실행 직전에는 허용된 `Granted` 승인이고 대상 Version 집합·행위·인자 Digest·Policy Revision이 모두 같을 때만 적용하며, 사용자 전용 승인은 사용자가 결정한 경우에만 인정합니다. 한 번 쓰는 승인은 사용 뒤 `Consumed`로 바꿉니다.
+
+**승인 구현(PH1-VALIDATION):** 요청 때 현재 설정의 Digest를 Policy Revision으로 고정하고, 행위가 현재 정책의 `masterApprovableActions`에 없으면 사용자 전용으로 바꿉니다. 승인 기록과 대상 Artifact의 보존 참조는 한 Transaction으로 씁니다. 사용자 전용 승인에 대한 마스터 결정은 거부하고, 이미 결정·철회·소비·만료된 승인에 다시 결정하면 충돌입니다. 소비 직전에는 기한과 현재 설정 Digest를 다시 확인해 모두 같을 때만 `Consumed`로 바꾸며, 동시 소비는 한 번만 성공합니다. 철회는 소비된 승인을 거부하고 이미 철회된 승인에는 그대로 성공하며, 철회 사유를 Journal에 함께 남깁니다.
 
 ### 11.3 결과 변경과 독립 리뷰
 
@@ -1194,6 +1201,10 @@ Extension은 TypeScript로 구현하며 Rust Core의 코드를 직접 포함하�
 **Master View 입력(H0 D12):** P0는 VS Code 명령·QuickInput으로 목표·답변을 입력받고 TreeView·OutputChannel·내장 Diff로 보여 줍니다. P0에서 Webview를 쓰지 않습니다.
 
 **Local Core API(H0 계약 `api`):** Phase 1 메서드는 `plans.create`·`plans.inspect`·`plans.cancel`·`plans.message`, `tasks.inspect`·`tasks.cancel`·`tasks.tool`(Task MCP 중계), `artifacts.read`(Base64 조각, 한 번에 512 KiB 이하), `interventions.list`·`interventions.answer`(질문·사용자 경로 승인), `journal.subscribe`·`journal.unsubscribe`(`journal.entry` 알림), `rn.status`·`rn.send`(통제된 RPC 전송, 중복·TTL)입니다. 변경 요청은 모두 멱등 키를 받습니다. 재접속은 `plans.inspect`의 Snapshot과 `cursor`로 하고, 커서가 보존 범위 밖이면 `cursor_expired`를 받아 Snapshot부터 다시 받습니다. `core.hello`는 프로젝트 API 토큰이면 Client 범위, Run 범위 Task MCP 자격이면 그 Run의 `tasks.tool`만 허용하는 범위로 연결하고 `HelloResult.scope`로 알립니다. 구현 전 메서드는 `unsupported_method`로 답합니다. API 버전 상향(`1.0`, H0 D13)은 HOST·EXT가 새 메서드를 연결하는 같은 변경에서 합니다.
+
+**Local API 1.0 구현(PH1-HOST H2 일부, REQ1-007):** Phase 1 Daemon의 프로토콜 버전은 `1.0`(`PHASE1_API_PROTOCOL_VERSION`)이며 다른 버전의 요청은 거부합니다. Phase 0 구성(`--policy`)은 `0.2`를 그대로 씁니다. Task MCP 범위 연결은 `tasks.tool`만, Client 범위 연결은 `tasks.tool`을 뺀 메서드만 부를 수 있고 어기면 `forbidden`입니다. 변경 요청의 멱등 범위는 `(메서드, 멱등 키)`입니다. `plans.create`의 Plan ID는 멱등 키에서 정해지고, Plan을 만든 뒤 첫 마스터 Turn을 시작합니다. `plans.message`는 Plan마다 한 번에 하나씩 마스터 Turn으로 처리하고 Turn이 끝나거나 실패하면 Journal에 제어 항목을 남깁니다. `plans.inspect`의 `cursor`는 상태를 읽기 전의 마지막 Journal 순번입니다. 취소 메서드는 사용자 주체로 Scheduler에 넘깁니다. `journal.subscribe`와 `runs.subscribe`는 저장된 항목을 커서 뒤부터 보낸 다음 새 항목을 이어 보내고, 보낼 큐가 차면 5초까지 기다린 뒤에도 못 보내면 느린 구독자로 닫습니다. `interventions.*`·`rn.*`은 해당 모듈을 연결할 때까지 빈 목록·`available: false`·`unsupported_method`로 답합니다.
+
+**Daemon 구성(OD-33):** `telos-weaver serve`는 `--policy`가 없으면 Phase 1 Daemon으로 시작합니다. 상태는 사용자 상태 디렉터리(Windows `LOCALAPPDATA`, Linux `XDG_STATE_HOME`)의 `telos-weaver/<프로젝트 키>`, 사용자 설정은 사용자 설정 디렉터리(Windows `APPDATA`, Linux `XDG_CONFIG_HOME`)의 `telos-weaver/config.toml`입니다. 시작 때 세 Provider CLI를 동시에 탐지하고 시작 대조(§14.3)를 마친 뒤 Local API를 엽니다. Worker 기본 틀은 마스터와 같은 Provider의 첫 설정 모델이고, 프로젝트가 Git 저장소면 Task별 Git Worktree 쓰기, 아니면 Workspace 없는 읽기 전용입니다.
 
 ## 18. 기능 요구사항과 수용 기준
 

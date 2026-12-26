@@ -31,13 +31,14 @@ H0에서 각 `mod.rs`에 공개 Trait과 오류 타입만 두었습니다(Spec �
 | `context` | `ContextBuilder`, 구현 `LocalContextBuilder`, `ProviderCatalog`(HOST가 구현) | Context Snapshot(지침·입력·환경·Git·설정 고정과 차단 판정), Capsule 지정·기본 생성, 지침·자료를 구분한 Provider 입력 본문. **구현됨(라이브러리)** | §6, §8 | PH1-CONTEXT | CTX-01~04, SESS-06~07 |
 | `workspace` | `WorkspaceManager`, 구현 `LocalWorkspaceManager` | none/directory/git-worktree, 기준 기록, 잠금, 고정·Diff Artifact, 승인 Revision 반영, 정리·보존. **구현됨(라이브러리)** | §10, §12 | PH1-WORKSPACE | WS-01~02, GIT-01~05·08 |
 | `artifact` | `ArtifactStore`(동기), `NewArtifact`. 구현 `FsArtifactStore`, 함수 `register_reported_outputs`·`check_output_contract`·`resolve_inputs` | 내용 주소 저장, 불변 Version, Checksum 확인 읽기, 참조·정리, 보고 출력 등록, 출력 계약 검사, 입력 연결 해석 | §5.3, §10 | PH1-ARTIFACT | ART-01~03 |
-| `validation` | `Validator`, `ApprovalService` | 검증 Job, 승인 요청·결정·실행 직전 소비·철회 | §11 | PH1-VALIDATION | VAL-01, VERIFY-01~03·06~07 |
-| `mcp` | `TaskMcpService` | Run 범위 연결 정보 발급·폐기, 여섯 도구 처리 | §7.3, §9.2 | PH1-MCP | DELEG-01~03, SAFE-08 |
+| `validation` | `Validator`, `ApprovalService`, 구현 `LocalValidator`·`StoreApprovalService` | 검증 Job(이름 붙인 명령·파일·Checksum·Schema·사용자 판단), 고정 Revision 임시 Worktree, 근거 Artifact, 승인 요청·결정·실행 직전 소비·철회. **구현됨(라이브러리)**, `Phase1Core` 연결은 H2 | §11 | PH1-VALIDATION | VAL-01, VERIFY-01~03·06~07 |
+| `mcp` | `TaskMcpService`, 구현 `CoreTaskMcp`, `stdio`(`telos-weaver task-mcp`) | Run 범위 연결 자격 발급·폐기, 여섯 도구 처리(멱등·자손 범위), stdio MCP 서버가 `tasks.tool`로 중계. **구현됨** | §7.3, §9.2 | PH1-MCP | DELEG-01~03, SAFE-08 |
 | `config` | `ConfigService`(동기), 구현 `FileConfigService`, 함수 `resolve_for_task`·`effective_permissions` | 사용자·프로젝트 TOML 합성, 출처·Digest, 권한 교집합, Host 귀속 거부, 설치 항목 소유권. **구현됨(라이브러리)** | §13.1 | PH1-CONFIG | CFG-01~03 |
 | `execution` (Phase 1) | `HostExecutor`(`RunExecutor` 구현), `LaunchBoard`·`LaunchDefaults`·Provider별 Launcher, `AdapterCatalog`(`ProviderCatalog` 구현) | 설정 Digest 확인 뒤 Adapter 실행, 이벤트 검사·저장·사용량, 고정·Diff·출력 등록·출력 계약 검사, 종료 보고, 취소·종료. **구현됨(라이브러리, H1 범위)**. 프로세스 증거·승인 라우팅은 H2 | §7, §14.3 | PH1-HOST | AGENT-02, SESS-01~03·05 |
 | `policy` (Phase 1) | 구현 `ConfigPolicy`(`SchedulerPolicy`·`TrustedLookup`) | 설정의 권한 상한·모델·예산 Profile 검사, Session 재사용 범위 | §13 | PH1-MASTER | TASK-02 |
 | `master` (Phase 1) | `PlanController`, `PlanDeps`·`PlanSettings` | 제어용 Task Turn, 결정 JSON 해석, 멱등 집행(`create_tasks`·`request_run`·`request_cancel`). **구현됨(라이브러리, H1 범위)** | §4 | PH1-MASTER | MASTER-01~04 |
-| `integration` | `Phase1Core`, `phase1_adapters` | Phase 1 모듈 조립과 재시작 복구 | §19.6 | INTEGRATION | — |
+| `integration` | `Phase1Core`, `phase1_adapters`, `Phase1Daemon` | Phase 1 모듈 조립과 재시작 복구, `serve` 기본 Daemon(상태·설정 위치, CLI 탐지, Local API `1.0`) | §17, §19.6 | INTEGRATION | — |
+| `api` (Phase 1) | `ApiBackend`·`IntoApiBackend`, 구현 `Phase0Api`·`Phase1Api` | 버전별 백엔드, 연결 범위(Client·Task MCP)별 메서드 제한, Plan·Task·Artifact·Journal 메서드, 구독 커서와 `cursor_expired`. **구현됨(H2 일부)**, 개입·RN 메서드는 다음 단계 | §17 | PH1-HOST | UI-01~03, SAFE-08 |
 
 `policy`의 나머지 정책(경로·명령·예산 잔액 조회)과 `master`의 미집행 kind 5종(Worker 요청 응답·검증·재작업·사용자 질문·완료 판정)은 PH1-MASTER, `api` Phase 1 확장과 Daemon 연결은 PH1-HOST가 H2에서 맡습니다.
 

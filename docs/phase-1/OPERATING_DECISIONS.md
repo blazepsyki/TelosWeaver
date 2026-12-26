@@ -53,6 +53,7 @@
 | OD-30 | Provider 실행 기본값 | `execution::LaunchDefaults`. Claude: 쓰기 Run `acceptEdits`, 허용 도구 `Read·Write·Edit·Glob·Grep`, 막는 도구 `Bash·WebFetch·WebSearch`, `settingSources=user`. 읽기 전용·마스터 Run은 `default`이며 쓰기 도구를 막고 마스터는 도구 없음. Codex: `effort=medium`, 쓰기 Run `workspace-write`, 읽기·마스터 `read-only`, 실행 중 승인 거부, Run 제한 30분. Antigravity: 쓰기 Run `accept-edits`, 읽기·마스터는 CLI 기본(검토 요청), 승인된 폴더를 `--add-dir`로 지정. 모델은 Task가 정하지 않으면 설정의 `providers.<id>.models` 첫 항목(마스터는 `master.model`) | 권장안(Phase 0 실환경 시험의 값) | 적용 |
 | OD-31 | 기본 예산 Profile | 설정에 `budgetProfiles`가 없으면 `default` 하나를 씁니다: 제어 한도 `ControlLimits::default()`(Provider 동시 1, 위임 깊이 3, Plan Task 32, 실행 재시도 1, 재작업 2), Run 1800초, 대기 3600초, 비용 상한 없음 | 권장안 | 적용 |
 | OD-32 | H1 시험 구성 | 마스터와 Worker 모두 Claude `haiku`(H0 D6 기본 마스터 Provider, D10 가벼운 모델). `TELOS_H1_PROVIDER`·`TELOS_H1_MODEL`로 바꿉니다. 재시작 B의 미완 Run은 마스터 대신 Core(`Actor::User`)가 시작해 시점을 고정합니다 | 권장안 | 적용 |
+| OD-33 | Phase 1 Daemon 구성 | `telos-weaver serve`는 `--policy`가 없으면 Phase 1 Daemon(API `1.0`), 있으면 Phase 0 구성. Worker 기본 틀은 마스터와 같은 Provider의 `providers.<id>.models` 첫 모델, 출력 하나(`answer`, 텍스트), Git 저장소면 Task별 Git Worktree 쓰기·`workspace-write`, 아니면 Workspace 없음·`read-only`, Turn 제한 1800초. Task MCP 자격은 상태 디렉터리 `task-mcp/`에 Run마다 파일 하나, Core 재시작 뒤 이어 쓰지 않음. 시작 때 세 Provider CLI를 동시에 탐지 | 권장안 | 적용(`6f04d88`) |
 
 ## 변경 기록
 
@@ -62,3 +63,4 @@
 | 2026-12-27 | OD-12에 Fork·사용량 한도 처리, OD-20에 nvm·Worktree 위치 추가 | `claude-opus-5.5/session-c9336d2c` |
 | 2026-12-27 | §4 실행 기본값(OD-30~32) 추가 | `claude-opus-5.5/session-c9336d2c` |
 | 2026-12-27 | OD-06 추가(PH1-VALIDATION을 Antigravity CLI로), OD-04에서 PH1-VALIDATION 제외 | `claude-opus-5.5/session-c9336d2c` |
+| 2026-12-27 | OD-33 추가(Phase 1 Daemon 구성) | `claude-opus-5.5/session-c9336d2c` |

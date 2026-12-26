@@ -38,9 +38,9 @@
 | SB-09 | Codex | 명령 실행 외 승인(`fileChange`·권한 확장·MCP) | 미검증 | C3는 명령 실행 승인만 시험. PH1-CODEX(2026-12-27, 0.180): `fileChange` 자동 거부는 Windows·Linux 통과, Allow 미시험. 권한 확장 요청은 두 Host에서 생기지 않음. 시험 MCP 도구는 승인 요청 없이 호출됨 | 권한 확장 요청을 만드는 조건 확인, `fileChange` Allow 시험 | `env_permission_request_is_denied`, `env_file_change_request_is_denied` |
 | SB-20 | Claude (Linux) | `answer_approval` | 미검증 | Windows 2.1.325에서만 실환경 통과. Linux에서는 증거가 없어 `unverified`로 보고됨(2026-11-17, [PH1-CLAUDE 증거](phase-1/evidence/PH1-CLAUDE/README.md)) | `psyki-nas`에서 실환경 시험 실행 | `env_live_approval_allow_and_deny`, `env_live_approval_cancel_before_answer` |
 | SB-21 | Claude (Linux) | Task MCP 주입·Capsule·사전 점검 | 미검증 | Windows에서만 실행. Linux의 기존 기능은 2.1.310 증거와 같은 major.minor 사전 점검 규칙으로 판정되지만 사전 점검 자체를 Linux에서 실행해 보지 않음 | `psyki-nas`에서 실환경 시험 실행 | `env_preflight_passes_and_capabilities_follow_the_evidence`, `env_task_mcp_tool_is_called_only_in_the_injected_run`, `env_capsule_is_a_new_session_without_the_previous_conversation` |
-| SB-22 | Claude | Task MCP 실제 서버 연결 | 미검증 | 시험용 stdio MCP 서버로만 확인. Core의 `telos-weaver` Task MCP 하위 명령은 아직 없음 | PH1-MCP·HOST 통합 | H1·H2 위임 경로 시험 |
+| SB-22 | Claude | Task MCP 실제 서버 연결 | 미검증 | 시험용 stdio MCP 서버로만 확인. Core의 `telos-weaver task-mcp` 하위 명령은 `6f04d88`에서 생김(Fake Provider 시험만) | 실제 Provider로 연결 | H2 위임 경로 실환경 시험 |
 | SB-23 | Antigravity·Core | 시작 전 권한 집행(`request-review` 기본값 변화) | 미구현 | 1.6.4의 기본 `request-review`는 `--settings` 거부 규칙이 없으면 `run_command`와 Workspace 안 `write_file`을 거부하지 않고 실행함(1.4.7과 다름, PROV-07·SAFE-01). 세션 한정 `--settings '{"permissions":{"deny":[...]}}'`를 주면 `ToolDenied`로 거부됨(2026-12-27 Windows·Linux 실환경, [PH1-AGY 증거](phase-1/evidence/PH1-AGY/README.md) §4.2·§8) | Core 정책(MASTER·HOST)이 Run의 도구 상한을 Antigravity `--settings` 거부 규칙으로 넘기고 Task MCP 허용 규칙과 병합 | `env_tool_denied`, 정책 연결 뒤 H2 시험 |
-| SB-24 | Antigravity | Task MCP 실제 서버 연결 | 미검증 | 시험용 stdio MCP 서버로만 확인(Windows·Linux). Core의 `telos-weaver` Task MCP 하위 명령은 아직 없음 | PH1-MCP·HOST 통합 | H1·H2 시험 |
+| SB-24 | Antigravity | Task MCP 실제 서버 연결 | 미검증 | 시험용 stdio MCP 서버로만 확인(Windows·Linux). Core의 `telos-weaver task-mcp` 하위 명령은 `6f04d88`에서 생김(Fake Provider 시험만) | 실제 Provider로 연결 | H2 실환경 시험 |
 
 ### 3.2 Core·플랫폼
 
@@ -51,6 +51,8 @@
 | SB-13 | Core(Linux) | Local API 다른 사용자 접근 거부, `XDG_RUNTIME_DIR` 없는 대체 경로 | 미검증 | 권한(0600/0700)만 확인(통합 증거 §9.3) | 다른 사용자 계정·변수 미설정 환경에서 시험 |
 | SB-14 | Core(Linux) | Core와 감시 프로세스 동시 유실, 종료할 수 없는 프로세스, PID Namespace | 범위 밖 | REQ-023 한계(통합 증거 §9.9) | 필요 시 cgroup 등 별도 설계 |
 | SB-15 | 전체 | macOS | 범위 밖 | Phase 0 대상 아님 | 대상 플랫폼 추가 결정 |
+| SB-25 | Core | 검증 종류 `assertion`·`ai-review`·`visual`·`custom`, `schema`의 전체 JSON Schema 평가 | 미구현(P1) | Spec §11.1 P1 범위. `schema`는 JSON 해석·`expectedType`·`requiredKeys`만 검사([PH1-VALIDATION 증거](phase-1/evidence/PH1-VALIDATION/README.md) §3) | Phase 2 검증 확장 |
+| SB-26 | Core(Windows) | 다중 호출 프록시 실행 파일(`rustup`의 `cargo.exe` 등)을 검증 명령으로 실행 | 미지원 | `runtime/windows.rs`가 실행 경로를 정규화해 `argv[0]`이 대상 파일 이름으로 바뀌어 프록시가 `rustup`으로 동작(PH1-VALIDATION 증거 §6) | 정규화 전 이름을 `argv[0]`에 유지 |
 
 ### 3.3 확장·환경
 
