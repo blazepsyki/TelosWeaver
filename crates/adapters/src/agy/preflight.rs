@@ -32,6 +32,7 @@ const EVIDENCE_PHASE0: &str = "docs/phase-0/evidence/PH0-AGY/README.md";
 const EVIDENCE_PHASE0_LISTING: &str = "docs/phase-0/evidence/PH0-AGY/VSCODE_LISTING.md";
 const EVIDENCE_PHASE0_LINUX: &str = "docs/phase-0/evidence/PH0-AGY/LINUX.md";
 const EVIDENCE_H0_A1: &str = "docs/phase-1/H0_DECISIONS.md A1";
+const EVIDENCE_PH1: &str = "docs/phase-1/evidence/PH1-AGY/README.md";
 
 const WINDOWS: (&str, &str) = ("windows-local", "win32-x64");
 const LINUX: (&str, &str) = ("psyki-nas", "linux-x64");
@@ -98,6 +99,10 @@ const EVIDENCE: &[EvidenceGroup] = &[
         EVIDENCE_H0_A1,
         LISTING,
     ),
+    // PH1-AGY 실환경(통합 담당 실행, Windows 13/13·Linux 13/13). README §4.4
+    (WINDOWS, "1.6.4", None, "2026-12-27", EVIDENCE_PH1, BASIC),
+    (WINDOWS, "1.6.4", None, "2026-12-27", EVIDENCE_PH1, LISTING),
+    (LINUX, "1.6.4", None, "2026-12-27", EVIDENCE_PH1, BASIC),
 ];
 
 /// 이 Adapter와 함께 기록한 실환경 시험 통과 증거입니다 (Spec §7.1 `CapabilityEvidence`, P2·A2).

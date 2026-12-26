@@ -9,9 +9,9 @@
 | 담당 | Antigravity CLI (`gemini-4-neon-high` / 세션 `e5e50220-185b-44ed-b6bc-5a6478ea16a0`, OD-02·OD-13) |
 | Branch / Worktree | `ph1/agy` / `D:\worktree\TelosWeaver\ph1-agy` |
 | 기준 Commit | `0230d85` (`master`) |
-| 결과 Commit | 미커밋 (OD-14에 따라 파일 수정만 완료, 통합 담당 검수 후 커밋) |
+| 결과 Commit | `86b1fda`(Antigravity 작업, 통합 담당 커밋, OD-14)와 이 문서의 실환경 결과·증거 추가 Commit |
 | 계약 기준 | `33e8292` (H0 `bac970e` + REQ1-001~003, Spec v1.5.14) |
-| 작성·검증일 | 2026-12-27, Windows 로컬 (`windows-local`) |
+| 작성·검증일 | 2026-12-27, Windows 로컬(`windows-local`), Linux(`psyki-nas`, 통합 담당 실행) |
 | 대상 CLI | `google.google-antigravity` 확장이 관리하는 `C:\Users\Psyki-HOME\.gemini\bin\agy.exe`, 버전 `1.6.4` |
 
 ## 0. 계약 확인 (P1)
@@ -241,9 +241,23 @@ Mock 시험이 고정하는 항목:
 | `NativeFork`, 특정 Turn `Resume`, `send_input`, `answer_approval` | `UnsupportedCapability`와 공통 키·사유 반환 | Mock |
 | `agy -p "/fork"` | 종료 코드 2, print 모드 거부 | 실환경(모델 호출 없음) |
 
+### 4.4 수정 뒤 실환경 결과 (통합 담당 실행, 2026-12-27)
+
+| Host | 실행 | 결과 | 로그 |
+|---|---|---|---|
+| Windows `windows-local` | 수정한 `env_tool_denied` | 통과. 세션 한정 거부 규칙으로 `run_command`가 `denied`, 세션 `6dc94e92-be30-457a-8624-ce58f8f9b30e` 정리됨 | `D:\worktree\TelosWeaver\_logs\ph1-agy.live-windows.2.log` |
+| Windows `windows-local` | 1차 전체 13개 중 나머지 12개 | §4.2대로 통과 | `ph1-agy.live-windows.log` |
+| Linux `psyki-nas` (`~/tw-ph1-agy`, `86b1fda`, `agy` 1.6.4, `gemini-4-carbon-low`) | 전체 13개 | 13개 통과, 168초. `ExtensionShared`의 `Authentication` 실패는 시험의 Linux 기대값 | `ph1-agy.live-linux.log` |
+| Linux `psyki-nas` | `cargo test --offline --workspace`, `cargo clippy ... -D warnings` | 323개 통과, 실패 0개, 무시 55개. clippy 통과 | 같은 로그 |
+
+- Linux 시험 세션 12개는 시험이 스스로 지웠고 남은 파일이 없음을 확인했습니다. 요약 색인은 `agy_summary_cleanup.py`로 `antigravity-cli`의 시험 항목 3건을 정리했습니다. Linux에는 `antigravity` 요약 원본이 없어 도구가 중단되던 문제를 고쳤습니다(`master` `296f881`).
+- Windows 사전 실험 대화 13건(§7)과 MCP 캐시 2개·임시 폴더 2개를 지우고 요약 색인 13건을 정리했습니다. 작업 세션 `e5e50220-185b-44ed-b6bc-5a6478ea16a0`은 보존했습니다.
+- 이 결과로 `preflight.rs`의 내장 증거에 1.6.4(Windows 기본·목록, Linux 기본)를 추가했습니다. 추가 뒤 Windows `env_preflight_passes_and_capabilities_follow_the_evidence`에서 `managed_run`·`event_stream`·`cancel`·`native_resume`·`vscode_listing`이 `supported`, `native_fork`·`answer_approval`·`send_input`은 `unsupported`였습니다.
+- 지원 백로그 반영(통합 담당): SB-10 해소, SB-06·SB-11 갱신, 새 항목 SB-23(1.6.4 `request-review` 기본값 변화에 따른 시작 전 권한 집행)·SB-24(Task MCP 실제 서버 연결).
+
 ## 6. 통합 담당이 실행할 실환경 시험
 
-Windows 1차 실행에서 12/13이 통과했고 `env_tool_denied`와 `protocol.rs`를 수정했습니다. Windows에서는 수정된 `env_tool_denied`(및 필요 시 전체 13개)를 재실행하고, Linux(`Psyki-NAS`)는 아직 미실행이므로 전체 실행이 필요합니다.
+2026-12-27에 아래 명령으로 실행했습니다(§4.2·§4.4). 다음 CLI 버전에서 다시 확인할 때도 같은 명령을 씁니다. Linux Worktree는 `~/tw-ph1-agy`였습니다.
 
 ### 6.1 Windows 로컬 (`windows-local`, PowerShell)
 
@@ -330,13 +344,13 @@ python -B docs\phase-1\evidence\PH1-INTEGRATION\agy_summary_cleanup.py --apply
 
 | # | 대화 ID (`conversation_id`) | 출처 실험 | 작업 폴더 (`cwd`) | 정리 상태 |
 |---|---|---|---|---|
-| 1 | `289b0443-bb8a-4178-bfd8-33f3306e8995` | `probe2.py` (`bad_mode_empty_stdin`) | `D:\worktree\TelosWeaver\ph1-agy` (`default-cli-project`) | 미정리 (통합 담당 정리 필요) |
-| 2 | `fee23896-01bb-4c78-b01e-bdd64bf71b0e` | `probe2.py` (`bad_settings_empty_stdin`) | `D:\worktree\TelosWeaver\ph1-agy` (`default-cli-project`) | 미정리 (통합 담당 정리 필요) |
-| 3 | `146bca4a-7218-4564-9caf-c475a1216c7f` | `exp1.py` (`model=gemini-4-carbon-low`) | `%TEMP%\telos-agy-exp\model-gemini-4-carbon-low` | 미정리 (통합 담당 정리 필요) |
-| 4 | `209a18b2-987f-4e99-9db5-96e0dd09d148` | `exp2.py` (`mcp-wildcard`) | `%TEMP%\telos-agy-exp\mcp-wildcard` | 미정리 (통합 담당 정리 필요) |
-| 5 | `7c88d867-e269-463a-aa68-db4d50b7a85a` | `exp2.py` (`midturn-notool`) | `%TEMP%\telos-agy-exp\midturn-notool` | 미정리 (통합 담당 정리 필요) |
-| 6 | `f52be475-3b0a-49fc-ac65-d4fec50652b0` | `exp3.py` (`mcp-dir-vs-name`) | `%TEMP%\telos-agy-exp\mcp-dir-vs-name` | 미정리 (통합 담당 정리 필요) |
-| 7 | `87b8a71f-d862-4c30-88d0-1ebd140ff147` | `exp3.py` (`midturn-plain`) | `%TEMP%\telos-agy-exp\midturn-plain` | 미정리 (통합 담당 정리 필요) |
+| 1 | `289b0443-bb8a-4178-bfd8-33f3306e8995` | `probe2.py` (`bad_mode_empty_stdin`) | `D:\worktree\TelosWeaver\ph1-agy` (`default-cli-project`) | 정리함(2026-12-27, 통합 담당) |
+| 2 | `fee23896-01bb-4c78-b01e-bdd64bf71b0e` | `probe2.py` (`bad_settings_empty_stdin`) | `D:\worktree\TelosWeaver\ph1-agy` (`default-cli-project`) | 정리함(2026-12-27, 통합 담당) |
+| 3 | `146bca4a-7218-4564-9caf-c475a1216c7f` | `exp1.py` (`model=gemini-4-carbon-low`) | `%TEMP%\telos-agy-exp\model-gemini-4-carbon-low` | 정리함(2026-12-27, 통합 담당) |
+| 4 | `209a18b2-987f-4e99-9db5-96e0dd09d148` | `exp2.py` (`mcp-wildcard`) | `%TEMP%\telos-agy-exp\mcp-wildcard` | 정리함(2026-12-27, 통합 담당) |
+| 5 | `7c88d867-e269-463a-aa68-db4d50b7a85a` | `exp2.py` (`midturn-notool`) | `%TEMP%\telos-agy-exp\midturn-notool` | 정리함(2026-12-27, 통합 담당) |
+| 6 | `f52be475-3b0a-49fc-ac65-d4fec50652b0` | `exp3.py` (`mcp-dir-vs-name`) | `%TEMP%\telos-agy-exp\mcp-dir-vs-name` | 정리함(2026-12-27, 통합 담당) |
+| 7 | `87b8a71f-d862-4c30-88d0-1ebd140ff147` | `exp3.py` (`midturn-plain`) | `%TEMP%\telos-agy-exp\midturn-plain` | 정리함(2026-12-27, 통합 담당) |
 | 8 | `c706302c-25f6-4625-8f3c-b833f0dc5f1a` | `exp3.py` (`midturn-tool`) | `%TEMP%\telos-agy-exp\midturn-tool` | 미정리 (1차 실험) |
 | 9 | `8fb5f410-074b-463b-a061-27d6af6db0c9` | `exp_denied.py` (`whoami-noquotes`) | `%TEMP%\telos-agy-exp-denied\whoami-noquotes` | 미정리 (3차 후속 실험) |
 | 10 | `a6517ea4-05b4-45db-a172-e2c31f9ef48e` | `exp_denied.py` (`unsandboxed-cmd`) | `%TEMP%\telos-agy-exp-denied\unsandboxed-cmd` | 미정리 (3차 후속 실험) |
