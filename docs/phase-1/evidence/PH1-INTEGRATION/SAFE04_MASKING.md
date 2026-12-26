@@ -40,3 +40,4 @@ H3 대조 중 SAFE-04(P0)를 구현한 곳이 없음을 찾아 추가했습니�
 | `cargo test -p telos-core --test host_masking` | 2026-12-27 | 동일 | 통과 | 1개 통과. 저장된 응답 본문: `key [masked:api-key], env GITHUB_TOKEN=[masked:secret-value], mcp [masked:known-secret] done` | 0 | 통합, 실제 저장소·Task MCP 자격, 가짜 Provider |
 | `cargo test -p telos-core --test validation_validator command_logs` | 2026-12-27 | 동일 | 통과 | 1개 통과 | 0 | 통합, 실제 검증 명령 |
 | `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all` | 2026-12-27 | 동일 | 회귀·경고 없음 | 443개 통과, 실패 0개, 무시 64개. clippy 통과 | 0 | 워크스페이스 회귀 |
+| `cargo test --offline --workspace`, `host_linux -- --ignored`, clippy, `cargo fmt --all --check` | 2026-12-27 | Linux x64 / Psyki-NAS | 회귀·경고 없음 | 443개 통과, 실패 0개, 무시 66개. `host_linux` 통과, clippy 통과, fmt 차이 없음 | 0 | 워크스페이스 회귀(`862b51f`) |
