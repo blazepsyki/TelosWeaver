@@ -77,8 +77,11 @@ Kinds and payloads:
   {template}
 - request_run: {{"taskId": "<id>", "taskRevision": <revision>, "session": {{"mode": "fresh"}}}}. Only for a task whose status is "Ready".
 - request_cancel: {{"taskId": "<id>", "reason": "<why>", "propagateToChildren": true}}
+- request_validation: {{"taskId": "<id>", "taskRevision": <revision>, "runId": "<run id>", "validationIds": []}}. For an "Executed" task; an empty list runs every required validation of the task.
+- request_rework: {{"taskId": "<id>", "taskRevision": <revision>, "failedRunId": "<run id>", "reason": "<what to fix>"}}. Sends an "Executed" or failed-validation task back to "Ready".
+- answer_action: {{"requestId": "<request id>", "answer": "allow" | "deny"}}. Only for an entry of "pendingApprovals"; the user decides actions you are not allowed to decide.
 - propose_completion: {{"taskId": "<id>", "taskRevision": <revision>, "runId": "<run id>", "artifacts": [], "summary": "<what was done>"}}
-- ask_user: {{"question": "<question>", "reason": "<why>", "options": [], "relatedTaskIds": []}}
+- ask_user: {{"question": "<question>", "reason": "<why>", "options": [], "relatedTaskIds": []}}. The answer arrives as a later message.
 
 Current plan state:
 {state}

@@ -13,6 +13,7 @@
 mod controller;
 mod output;
 mod plan;
+pub mod questions;
 
 pub use controller::{MasterController, MasterSettings, MasterTurn, PlanTaskView, RunExecutor};
 pub use output::{MasterOutput, master_prompt, parse_master_output};

@@ -13,7 +13,9 @@ mod validator;
 
 pub use config::{ConfigPolicy, DEFAULT_BUDGET_PROFILE, default_budget_profile};
 
-pub use validator::{Caller, PHASE0_EXECUTED_KINDS, validate};
+pub use validator::{
+    Caller, PHASE0_EXECUTED_KINDS, PHASE1_EXECUTED_KINDS, validate, validate_phase1,
+};
 
 use telos_schema::TaskSpec;
 
