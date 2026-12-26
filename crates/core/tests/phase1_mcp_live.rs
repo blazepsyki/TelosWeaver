@@ -257,6 +257,13 @@ async fn real_worker_reports_through_task_mcp() {
         })
         .collect();
     println!("tools: {tools:?}");
+    for e in &events {
+        if let Ok(ProviderEventPayload::Error(error)) =
+            ProviderEventPayload::parse(e.kind, &e.payload)
+        {
+            println!("error event: {}", serde_json::to_string(&error).unwrap());
+        }
+    }
     assert_eq!(report.status, RunStatus::Succeeded, "{:?}", report.message);
     assert!(
         tools.iter().any(|t| t.contains("report_task_result")),
