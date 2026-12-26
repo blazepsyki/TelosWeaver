@@ -29,3 +29,7 @@ sha2 = "0.11.0"
 tokio = "1.54.1"
 toml = "1.1.8"
 windows-sys = "0.61.2"
+
+# CLI discovery hashes provider binaries of several hundred MB (§7.5); unoptimized SHA-256 takes seconds per binary.
+[profile.dev.package.sha2]
+opt-level = 3
