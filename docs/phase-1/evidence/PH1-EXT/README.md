@@ -154,7 +154,7 @@ P0 구현을 막는 계약 변경 요청은 없습니다.
 |---|---|
 | 작업 Branch / Worktree | `ph1/extrn` / `D:\worktree\TelosWeaver\ph1-extrn` |
 | 담당 | Antigravity CLI Conversation `3fcf8a0b-ebb8-4a72-aff0-b4ad635e6dc0` |
-| 커밋 상태 | 미커밋(통합 담당 검수 뒤 커밋, OD-14) |
+| 커밋 상태 | 통합 담당 검수 뒤 커밋 `d481333` |
 
 ### 7.1 수정·추가 파일
 
@@ -173,9 +173,12 @@ P0 구현을 막는 계약 변경 요청은 없습니다.
 
 | 명령 | 날짜 | OS/Host | 결과 | 비고 |
 |---|---|---|---|---|
-| `npm test` (`D:\worktree\TelosWeaver\ph1-extrn\extension`) | 2026-12-27 | Windows 11 x64 / Psyki-HOME | **미실행 (통과 미기록)** | 재개된 CLI 세션의 고정 Shell 작업 디렉터리(`D:\worktree\TelosWeaver\ph1-ext`)가 이전 병합 후 삭제되어 `run_command` 도구가 명령을 시작하지 못함(`no such directory`) |
-| `npm run test:core` (`D:\worktree\TelosWeaver\ph1-extrn\extension`) | 2026-12-27 | Windows 11 x64 / Psyki-HOME | **미실행 (통과 미기록)** | 동일 사유 |
-| `npm run test:host` (`D:\worktree\TelosWeaver\ph1-extrn\extension`) | 2026-12-27 | Windows 11 x64 / Psyki-HOME | **미실행 (통과 미기록)** | 동일 사유 |
+| `npm test` (`extension/`) | 2026-12-27 | Windows 11 x64 / Psyki-HOME | 통과 | 단위 47개(새 RN 시험 4개 포함) |
+| `npm run test:core` | 2026-12-27 | Windows 11 x64 / Psyki-HOME | 통과 | 실 Core 1개. `rn.send`는 RN 미설정 Core에서 `unavailable` |
+| `npm run test:host` | 2026-12-27 | Windows 11 x64 / Psyki-HOME | 통과 | 실 VS Code Extension Host 1개(확인 7개, `telos.rnSend` 등록 포함), 시험 뒤 남은 Core 프로세스 없음 |
+| `npm test`, `npm run test:core` | 2026-12-27 | Linux x64 / Psyki-NAS | 통과 | 단위 47개, 실 Core 1개(준비 5,875ms, Health `rn:degraded`, `rn.available=false`) |
+
+위 시험은 통합 담당이 실행했습니다. Antigravity 세션에서는 재개된 대화의 Shell 작업 폴더가 이전 병합 뒤 삭제된 `ph1-ext`로 고정되어 명령을 실행하지 못했습니다. 실제 RN에 연결한 상태의 화면(Receipt 목록·버전 tooltip)은 실제 VS Code 화면 확인(OD-23)으로 남습니다. Fake API 단위 시험과 Core 쪽 `phase1_api::rn_send_through_the_api_reaches_a_cli_mailbox_once`로 각 부분을 확인했습니다.
 
 ### 7.3 통합 담당 확인 명령 (`D:\worktree\TelosWeaver\ph1-extrn`)
 
