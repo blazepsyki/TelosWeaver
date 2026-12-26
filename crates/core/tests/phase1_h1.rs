@@ -24,12 +24,7 @@ use telos_core::{
 use telos_schema::*;
 
 fn deps(core: &telos_core::integration::Phase1Core) -> PlanDeps {
-    PlanDeps {
-        store: core.store.clone(),
-        scheduler: core.scheduler.clone(),
-        host: core.host.clone(),
-        policy: core.policy.clone(),
-    }
+    core.plan_deps()
 }
 
 const PLAN_ID: &str = "plan-h1";

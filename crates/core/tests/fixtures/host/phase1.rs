@@ -33,6 +33,7 @@ pub const PLAN: &str = "plan-host";
 /// - `hold`: 취소될 때까지 기다린 뒤 취소 종료
 /// - `wait`: [`Fake::release`]를 부를 때까지 기다린 뒤 정상 종료
 /// - `gap`: 순서 번호가 빠진 이벤트
+/// - `approve <action>`: 응답 가능한 승인 요청(`req-<Run ID>`)을 낸 뒤 답을 받으면 정상 종료. 답은 `answers`에 남습니다
 /// - 마스터 Run(`role: master`): `replies`에서 꺼낸 글을 답합니다.
 pub struct Fake {
     board: Arc<LaunchBoard>,
@@ -40,6 +41,8 @@ pub struct Fake {
     runs: Mutex<HashMap<String, (String, watch::Sender<bool>)>>,
     pub starts: AtomicUsize,
     pub replies: Mutex<VecDeque<String>>,
+    /// `answer_approval`로 받은 (Run, 요청, 답)
+    pub answers: Mutex<Vec<(String, String, ApprovalAnswer)>>,
 }
 
 impl Fake {
@@ -50,6 +53,7 @@ impl Fake {
             runs: Mutex::new(HashMap::new()),
             starts: AtomicUsize::new(0),
             replies: Mutex::new(VecDeque::new()),
+            answers: Mutex::new(Vec::new()),
         })
     }
     pub fn plan(&self, i: usize) -> LaunchPlan {
@@ -166,6 +170,50 @@ impl AgentAdapter for Fake {
     fn events(&self, id: &str, _: u64) -> BoxStream<'static, Result<ProviderEvent, AdapterError>> {
         let id = id.to_owned();
         let (mode, cancel) = self.runs.lock().unwrap().get(&id).unwrap().clone();
+        if let Some(action) = mode.strip_prefix("approve ") {
+            let head = vec![
+                event(
+                    &id,
+                    1,
+                    ProviderEventPayload::SessionStarted(SessionStartedPayload {
+                        provider_version: None,
+                        model: None,
+                    }),
+                ),
+                event(
+                    &id,
+                    2,
+                    ProviderEventPayload::ApprovalRequired(ApprovalRequiredPayload {
+                        request_id: format!("req-{id}"),
+                        action: action.into(),
+                        summary: format!("wants {action}"),
+                        answerable: true,
+                        target: Some("cargo test".into()),
+                        args_digest: None,
+                    }),
+                ),
+            ];
+            let tail_id = id.clone();
+            let tail = async move {
+                let mut answered = cancel.subscribe();
+                let _ = answered.wait_for(|v| *v).await;
+                let rest: Vec<_> =
+                    finished(&tail_id, TurnStatus::Completed, ProcessTermination::Exited)
+                        .into_iter()
+                        .skip(1)
+                        .map(|mut e| {
+                            e.sequence += 1;
+                            e
+                        })
+                        .collect();
+                futures::stream::iter(rest.into_iter().map(Ok))
+            }
+            .into_stream()
+            .flatten();
+            return futures::stream::iter(head.into_iter().map(Ok))
+                .chain(tail)
+                .boxed();
+        }
         async move {
             let events = if mode == "wait" {
                 let mut released = cancel.subscribe();
@@ -204,11 +252,16 @@ impl AgentAdapter for Fake {
     }
     async fn answer_approval(
         &self,
-        _: &str,
-        _: &str,
-        _: ApprovalAnswer,
+        run_id: &str,
+        request_id: &str,
+        answer: ApprovalAnswer,
     ) -> Result<(), AdapterError> {
-        unreachable!()
+        self.answers
+            .lock()
+            .unwrap()
+            .push((run_id.into(), request_id.into(), answer));
+        self.release(run_id);
+        Ok(())
     }
     async fn cancel_run(&self, run_id: &str) -> Result<bool, AdapterError> {
         let runs = self.runs.lock().unwrap();
