@@ -185,7 +185,8 @@ impl Phase1Daemon {
         };
 
         let runtime: Arc<dyn ProcessRuntime> = Arc::new(NativeRuntime);
-        let mut discoveries = Vec::new();
+        // Discovery hashes each CLI binary and probes its version; run the three providers concurrently.
+        let mut probes = Vec::new();
         for (provider, rule) in [
             (
                 telos_adapters::claude::PROVIDER_ID,
@@ -200,8 +201,19 @@ impl Phase1Daemon {
                 telos_adapters::agy::cli_rule,
             ),
         ] {
-            discoveries
-                .push(discover(runtime.clone(), &options.host_id, provider, rule, None).await);
+            let runtime = runtime.clone();
+            let host_id = options.host_id.clone();
+            probes.push(tokio::spawn(async move {
+                discover(runtime, &host_id, provider, rule, None).await
+            }));
+        }
+        let mut discoveries = Vec::new();
+        for probe in probes {
+            discoveries.push(
+                probe
+                    .await
+                    .map_err(|e| format!("CLI discovery failed: {e}"))?,
+            );
         }
         let board = Arc::new(LaunchBoard::default());
         let (adapters, notes) = phase1_adapters(
