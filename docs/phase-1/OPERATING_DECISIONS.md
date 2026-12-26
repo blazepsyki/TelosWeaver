@@ -60,6 +60,7 @@
 | OD-36 | Claude 실행 중 승인 기본값 | `LaunchDefaults.claude_live_approval`은 기본 끔입니다. 켜면 Claude 쓰기 Run을 `--permission-prompt-tool stdio`로 시작해 허용·차단 목록(OD-30) 밖의 도구 요청을 승인 요청으로 받습니다(§4.3). 끈 채로 두는 이유는 OD-30의 차단 목록이 이미 위험 도구를 막고, 켜면 사용자가 자리를 비운 동안 Run이 기한(OD-35)까지 멈춰 있기 때문입니다. H3 E2E-14는 켠 설정으로 확인합니다 | 권장안 | 적용(`ph1/e2e`) |
 | OD-37 | 비밀정보 마스킹 범위와 형식 | 대상은 Provider 이벤트와 검증 명령 로그(저장 전)입니다. Worker 출력 Artifact는 작업 결과라 가리지 않습니다. 알려진 값(살아 있는 Task MCP 토큰)은 값 그대로, 흔한 형식(API 키 접두사·`Bearer`·PEM 개인 키·비밀 이름 대입)은 모양으로 찾아 `[masked:<종류>]`로 바꿉니다. 64자리 16진수처럼 Digest와 같은 모양은 모양만으로 가리지 않습니다(Commit·Digest 오탐 방지). 형식 목록은 `execution::mask`에 있고 늘릴 수 있습니다 | 권장안 | 적용(`ph1/safe04`) |
 | OD-38 | Codex Task MCP 호출 승인 | Core가 Run에 주입한 Task MCP 서버 하나에만 Codex 설정 `default_tools_approval_mode = "approve"`를 줍니다. Codex CLI 0.180부터 MCP 도구 호출마다 승인을 묻고, Phase 1의 Codex 승인 기본값(`CodexApprovals::Deny`)이 이를 모두 거부해 Task MCP를 쓸 수 없었습니다. Task MCP 호출은 Core가 Run별 자격·범위·멱등 키로 검사하므로 Provider 승인을 한 번 더 받지 않습니다. Claude의 `mcp__<서버>` 허용과 같은 정책입니다. 사용자 MCP 서버는 지금처럼 끕니다. 승인을 받게 하려면 이 값을 빼고 Codex 실행 중 승인(`CodexApprovals::Prompt`)을 켜면 됩니다 | 권장안 | 적용 |
+| OD-39 | 마스터 입력의 Worker 보고 | 마스터 Turn 입력에 Task마다 Worker의 `report_task_result` 요약(2000자까지)과 미해결 항목(10개, 각 500자까지)을 넣습니다. 출력 이름·Version만 주던 기존 입력으로는 Worker가 보고한 누락·상충을 마스터가 알 수 없어 질문 경로(E2E-02)가 이어지지 않았습니다. 본문 전체가 아니라 요약만 넣는 이유는 마스터 입력 크기와, Worker 출력 속 지시가 마스터 결정으로 넘어가는 위험(SAFE-09)을 줄이기 위해서입니다. 프롬프트는 이 내용을 자료로 표시합니다. 길이 상한은 `master/plan.rs`의 `REPORT_*` 상수로 바꿉니다 | 권장안 | 적용 |
 
 ## 변경 기록
 

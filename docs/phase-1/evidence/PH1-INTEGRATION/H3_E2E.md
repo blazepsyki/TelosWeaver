@@ -49,4 +49,9 @@
 | `TELOS_E2E_CODER=codex:gpt-6-luna cargo test -p telos-core --test phase1 coding -- --ignored --nocapture --test-threads 1` | 2026-12-27 | Windows 11 x64 / Psyki-HOME | 통과 | 1개 통과(27.5초). 마스터 Claude `haiku`, 코더 Codex. 지시문 보강(`c4db632`) 전 | 0 | 실환경 |
 | `TELOS_E2E_MASTER=codex:gpt-6-luna TELOS_E2E_CODER=codex:gpt-6-luna cargo test -p telos-core --test phase1 coding -- --ignored --nocapture --test-threads 1` | 2026-12-27 | Windows 11 x64 / Psyki-HOME | 통과 | 1개 통과(38.7초). 마스터·코더 Codex. 지시문 보강 전 | 0 | 실환경 |
 | 같은 명령 | 2026-12-27 | Linux x64 / Psyki-NAS | 처음 실패, 수정 뒤 통과 | 처음: Codex가 명령 없이 파일 내용을 짐작해 `apply_patch`가 맞지 않아 빈 Diff. 시험 지시문에 파일의 다섯 줄을 넣은 뒤(`c4db632`) 1개 통과(31.4초) | 0 | 실환경(TASK-09·MASTER-01 L). Codex 시험 Thread Windows 15개·NAS 14개 Archive |
+| `cargo test -p telos-core --test phase1_mcp_live real_conflicting -- --ignored --nocapture --test-threads=1`(Claude `haiku`, `TELOS_H1_PROVIDER=codex`로 Codex) | 2026-12-27 | Windows 11 x64 / Psyki-HOME | 통과 | Claude 26.2초, Codex 32.4초. Worker가 상충(8080·9090)을 `unresolved`로 보고하고, 마스터가 다음 단계 지시 없이 `ask_user`로 질문. 처음에는 마스터 입력에 Worker 보고가 없어 이 경로가 불가능했음(OD-39로 추가) | 0 | 실환경(E2E-02) |
+| `cargo test -p telos-core --test phase1_mcp_live concurrency_limit -- --ignored --nocapture --test-threads=1`(Claude, Codex) | 2026-12-27 | Windows 11 x64 / Psyki-HOME | 통과 | Claude 10.8초, Codex 12.0초. `delegate_task`가 "provider … is at its concurrency limit (1); the child cannot run now"로 거부, 자식 미등록, 부모 Executed | 0 | 실환경(E2E-04) |
+| `TELOS_H1_PROVIDER=codex … phase1_mcp_live -- --ignored`(4개) | 2026-12-27 | Linux x64 / Psyki-NAS | 통과 | 4개 통과(60.7초): E2E-02, 위임, 거부, 보고. 시험 Thread 8개 Archive | 0 | 실환경 |
+
+관찰: Windows에서는 Claude·Codex Worker의 보고가 한국어였고 Linux Codex는 영어였습니다. Windows의 사용자 전역 지침(`~/.claude/CLAUDE.md` 등)이 Worker Run에 읽히는 것으로 보입니다. 기능 판정에는 영향이 없지만 지침 출처 고정(CTX-03)의 범위를 다시 확인할 항목입니다.
 
