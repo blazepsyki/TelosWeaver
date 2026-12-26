@@ -40,6 +40,7 @@
 |---|---|---|---|---|---|---|
 | `cargo test -p telos-core --test phase1_h2` (5회 반복) | 2026-12-27 | Windows 11 x64 / Psyki-HOME | 실패 0개 | 매회 8개 통과 | 0 | 통합, 실제 저장소·승인·Scheduler, 가짜 Provider |
 | `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all` | 2026-12-27 | 동일 | 회귀·경고 없음 | 436개 통과, 실패 0개, 무시 61개. clippy 통과 | 0 | 워크스페이스 회귀 |
+| `cargo test --offline --workspace`, `host_linux -- --ignored`, `phase1_h2`(3회 반복), `cargo clippy --offline --workspace --all-targets -- -D warnings`, `cargo fmt --all --check` | 2026-12-27 | Linux x64 / Psyki-NAS | 회귀·경고 없음 | 436개 통과, 실패 0개, 무시 63개. `host_linux` 1개 통과, `phase1_h2` 매회 8개 통과, clippy 통과, fmt 차이 없음 | 0 | 워크스페이스 회귀(`50e0c41`) |
 
 | 시험 | 확인 |
 |---|---|
