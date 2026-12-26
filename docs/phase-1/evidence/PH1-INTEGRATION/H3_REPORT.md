@@ -34,8 +34,8 @@
 
 | 판정 | 행 수 |
 | --- | --- |
-| 충족 | 82 |
-| 부분 | 17 |
+| 충족 | 84 |
+| 부분 | 15 |
 | 미검증(UI 화면) | 6 |
 | 미충족(구현 없음) | 0 |
 
@@ -44,7 +44,7 @@
 ## 4. H3 통과 전에 남은 것
 
 1. **PH1-RN 남은 연결**: RN Fork·Client·Core API(`rn.status`·`rn.send`)·Daemon 연결은 끝났습니다(W·L). 확장의 RN 상태·사유·버전 표시와 `telos.rnSend`의 접수·Receipt 분리 표시도 구현했습니다(`a85a605`, 단위 W·L·Extension Host W). 실제 화면 확인만 남았습니다(COMM-05·08, UI-10). RN 설치·제거는 독립 도구 `telos-rn setup`이 맡고 Core에 설치 명령을 두지 않기로 했습니다(OD-40, CFG-03·E2E-09 충족).
-2. **Linux 실제 Provider E2E**: NAS의 Claude·Antigravity 인증이 만료되어 실행하지 못했습니다. 사용자가 NAS에서 다시 로그인해야 합니다.
+2. **Linux 실제 Provider E2E**: Antigravity는 Linux 실환경 13/13과 E2E-01(Codex 마스터·초안, Agy 검토·요약)이 통과했습니다. Remote SSH에서는 Agy를 `hidden`으로 써야 인증됩니다(OD-42). Claude는 NAS의 OAuth가 만료되어 Linux 시험을 실행하지 못했습니다. 사용자가 NAS에서 `claude`로 다시 로그인해야 합니다.
 3. **Remote SSH와 확장 화면 확인**: UI-01~04·06, AGENT-05, R 환경(SESS-03, OPS-01, UI-07, E2E-07)이 남았습니다. 실제 VS Code 화면은 사용자 확인이 필요합니다(OD-23).
 4. **이월 P1-5·P1-4(HOST)**: 끝났습니다. Windows 정상 종료는 stdin EOF만 쓰고 결과를 구분해 남기며 SB-12는 제한으로 유지합니다(OD-41). Linux Local API 대체 경로와 다른 사용자 거부(SB-13)는 NAS에서 확인했습니다([증거](P1_5_HOST_PROCESS.md)). SAFE-03은 Claude·Agy Linux 실환경만 남았습니다.
 

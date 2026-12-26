@@ -1,7 +1,7 @@
 # TelosWeaver — 범용 멀티 에이전트 오케스트레이터 설계 및 기능 명세 (v1.5)
 
 > **프로젝트명:** TelosWeaver (`telos-weaver`)  
-> **문서 버전:** 1.5 (개정 1.5.27)  
+> **문서 버전:** 1.5 (개정 1.5.28)  
 > **작성일:** 2026-10-23  
 > **수정일:** 2026-12-27  
 > **문서 유형:** 제품 범위·아키텍처·실행 계약·기능 요구사항·개발 및 검증 계획  
@@ -60,6 +60,7 @@
 | v1.5.25 | 2026-12-27 | Task MCP 호출에는 Provider 쪽 승인을 따로 받지 않음: Codex는 주입한 서버에만 `default_tools_approval_mode = "approve"`, Claude는 `mcp__<서버>` 허용. 권한은 Core가 Run 자격·범위로 검사(§9.2, OD-38) |
 | v1.5.26 | 2026-12-27 | 마스터 Turn 입력의 Task마다 Worker 보고(`task-report`)의 요약과 미해결 항목을 길이 제한으로 넣고, 지시가 아닌 자료로 표시(§4.1, E2E-02, SAFE-09, OD-39) |
 | v1.5.27 | 2026-12-27 | `rn.send`의 Artifact 참조(COMM-10 P0): 선택 필드 `artifacts`(16개까지), Core가 보내기 전에 이 프로젝트의 Version인지 확인, 참조는 멱등 Digest에 포함, RN은 참조만 저장·전달하고 수신 메시지와 CLI 메일함에 표시, 메시지는 Artifact 보유자가 아님(§12.2) |
+| v1.5.28 | 2026-12-27 | Phase 1 Daemon이 Host 설정 `providers.<id>.vscodeListing`을 Adapter에 전달. Linux Remote SSH에서 Antigravity 인증은 CLI 기본 데이터 폴더에만 있으므로 `hidden`을 권장(§7.6, OD-42) |
 
 ## 목차
 
@@ -714,6 +715,7 @@ DEC-08에 따라 Adapter가 시작한 Managed Run의 세션은 각 Provider의 V
 - Provider별 `vscodeListing`: `listed`(기본) 또는 `hidden`. `hidden`은 자동화 출처로 기록해 확장 목록에서 제외합니다. 설정 위치·형식은 운영자 정책(§13.1)이며 Phase 0에서는 INTEGRATION 통합 구성(`claude`·`codex`·`agy` 절의 `vscodeListing`)이 각 Adapter 설정으로 전달합니다.
 - **Codex는 `hidden`을 지원하지 않습니다.** 숨김 수단이 확인되지 않아(아래 표) 정책 로드에서 거부하고, Adapter도 프로세스 생성 전에 `unsupported`로 거부합니다. 목록에 보이는 Thread를 만든 뒤 Archive하는 것을 숨김으로 대신하지 않습니다(사용자 결정 2026-10-25).
 - Antigravity의 기존 `dataDir`(`extension`·`default`)은 같은 선택의 이전 표현입니다(`extension` = `listed`, `default` = `hidden`). 두 값이 서로 다르면 정책 로드에서 거부합니다.
+- Phase 1 Daemon(v1.5.28)은 사용자/Host 설정의 `providers.<id>.vscodeListing`을 읽어 Adapter를 만들 때 전달합니다. 값이 없으면 `listed`입니다. Linux Remote SSH에서는 Antigravity 인증 토큰이 CLI 기본 데이터 폴더(`~/.gemini/antigravity-cli`)에만 있어(AGY-DATA-02) `listed`(확장 데이터 폴더)로는 Run이 인증 실패로 끝납니다. 이 Host에서는 `providers.agy.vscodeListing = "hidden"`을 권장합니다(OD-42). 그러면 Worker 대화가 확장 목록에 보이지 않습니다.
 - 실제 적용 값과 방식(아래 "Adapter 처리")은 Run의 Context Snapshot에 기록합니다(§7.5 규칙 6과 같은 위치).
 - 세션 영속성을 끄는 옵션(Claude `--no-session-persistence`, Codex `ephemeral: true`)은 어느 설정에서도 쓰지 않습니다. 저장되지 않은 세션은 Resume·Fork도 할 수 없습니다.
 
