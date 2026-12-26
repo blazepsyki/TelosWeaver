@@ -1,7 +1,7 @@
 # TelosWeaver — 범용 멀티 에이전트 오케스트레이터 설계 및 기능 명세 (v1.5)
 
 > **프로젝트명:** TelosWeaver (`telos-weaver`)  
-> **문서 버전:** 1.5 (개정 1.5.21)  
+> **문서 버전:** 1.5 (개정 1.5.22)  
 > **작성일:** 2026-10-23  
 > **수정일:** 2026-12-27  
 > **문서 유형:** 제품 범위·아키텍처·실행 계약·기능 요구사항·개발 및 검증 계획  
@@ -54,6 +54,7 @@
 | v1.5.19 | 2026-12-27 | PH1-MCP·PH1-VALIDATION·PH1-HOST(H2 일부) 구현 규칙: Task MCP 자격 파일 내용·폐기·멱등 범위·취소 범위·보고 Artifact, stdio 하위 명령의 도구 목록과 오류 표시(§9.2). 이름 붙인 명령의 이중 허용 검사·고정 Revision 임시 Worktree·판정 분류·근거 Artifact, 사용자 전용 `human` 검증(§11.1). 승인 요청의 정책 Digest 고정·마스터 결정 제한·소비 직전 재검사·철회 기록(§11.2). Local API `1.0`의 버전 고정·연결 범위별 메서드 제한·Phase 1 메서드 동작·느린 구독자 처리, `serve` 기본값과 Daemon 구성(§17). `PHASE1_API_PROTOCOL_VERSION`(REQ1-007, §17) |
 | v1.5.20 | 2026-12-27 | H2 구현 규칙: 마스터 결정 여덟 kind의 Phase 1 집행(검증 대상 선택·완료 판정 결과·질문·`answer_action` 제한)과 마스터 입력의 대기 승인·열린 질문(§4.1). Provider 승인 요청의 현재 처리와 남은 기록·기한(§4.3). 마스터 제어 Turn은 Provider 동시 실행 수에 세지 않음(§13.2, OD-34). 개입 목록·응답의 대상과 답 형식, `human` 검증 확정, 마스터 알림(§17) |
 | v1.5.21 | 2026-12-27 | Provider 승인 요청의 현재 처리: 요청마다 `action` 승인 기록, 답의 `decide` 기록과 허용의 전달 직전 `consume` 재확인, 기한(기본 30분, OD-35) 만료 시 거부, Run 종료·Core 재시작 때 남은 기록 철회, 마스터가 결정할 수 있는 요청이면 마스터 Turn 자동 시작(§4.3, SB-27) |
+| v1.5.22 | 2026-12-27 | Claude 실행 중 승인은 실행 설정으로 켜며 기본은 끔(OD-36), 마스터 알림 문장에 남은 시간(§4.3) |
 
 ## 목차
 
@@ -273,7 +274,7 @@ Core 집행 순서는 **호출자·소유권 확인 → Schema·Plan Revision·E
 마스터가 판단해도 사용자의 권한 상한을 바꾸지 못합니다. 승인 주체는 `user` 또는 위임받은 `master`로 기록합니다. 원본 브랜치 반영·외부 변경은 별도 행위 정책을 적용하며, 사용자가 위임한 범위와 사용자 전용 결정을 구분합니다. 포괄적인 승인 생략 옵션을 기본값으로 삼지 않습니다.
 
 **Provider 승인 요청(H0 계약 `ProviderApprovalRequest`):** Worker Run 중 Provider의 승인 요청(`approval_required`, 대상·인자 Digest 포함)은 Core가 요청 ID를 발급해 기록하고 경로를 정합니다. 응답 경로가 없으면 `unanswerable`로 거부·재계획하고, 최종 권한의 `masterApprovableActions`에 있는 행위면 마스터가 `answer_action`으로, 그 밖은 사용자에게 올립니다. 기한이 지나면 거부로 처리하며, 응답은 `ApprovalDecision`으로 기록한 뒤 실행 직전 대상·Digest·정책을 다시 확인해 Adapter에 전달합니다. Provider 승인 요청의 행위(`action`)는 `command_execution`(명령 실행)·`file_change`(파일 변경)·`mcp_tool_call`(MCP 도구 호출)·`permissions`(권한 확장)·`tool_use`(그 밖의 도구) 중 하나이며(`telos_schema::approval_actions`), 마스터가 대신 승인할 수 있는 Provider 행위도 같은 낱말로 적습니다. 인자 Digest(`argsDigest`)는 Provider가 보낸 인자 JSON을 객체 키 순서로 정렬한 압축 표기의 SHA-256(`sha256:<hex>`)이며 Adapter와 Core가 같은 함수(`telos_schema::args_digest`)로 계산합니다(REQ1-003).
-**현재 처리(PH1-HOST H2):** 실행 감독은 응답 가능한 승인 요청마다 `kind: action` 승인 기록(`ApprovalDecision`, 행위·대상·인자 Digest·Run·기한 고정)을 만들고, Run이 끝나거나 답할 때까지 대기 목록에 둡니다. 기록을 만들지 못하면 바로 거부를 보냅니다. 마스터(`answer_action`, 주체 `master`)나 사용자(`interventions.answer`, 주체 `user`)의 답은 `decide`로 기록하고, 허용이면 전달 직전 `consume`으로 기한·행위·현재 Policy Revision·마스터 권한 상한을 다시 확인합니다. 재확인에 실패하면 기록을 철회하고 Provider에는 거부를 보냅니다. 마스터가 결정할 수 없는 요청에 마스터가 답하면 요청은 대기 목록에 남습니다. 기한(기본 30분, OD-35)이 지나면 기록을 `expired`로 바꾸고 거부를 보낸 뒤 Journal `Control`에 `provider-approval-expired`를 남깁니다. Run이 끝나면 남은 기록을 철회하고, Core가 다시 시작하면 대기 요청은 사라지므로 `pending`·`granted`로 남은 Provider 승인 기록을 철회합니다. 그 Run은 재조정 대상입니다(§14.3). 요청이 마스터가 결정할 수 있는 행위면 Daemon은 그 Plan의 마스터 Turn을 바로 시작해 요청을 알립니다. 사용자 전용 요청은 `interventions.list`에 `provider:<요청 ID>` 항목(승인 기록 ID·기한 포함)으로만 보이며, 승인 기록 ID로 답해도 같은 경로로 갑니다(§17).
+**현재 처리(PH1-HOST H2):** 실행 감독은 응답 가능한 승인 요청마다 `kind: action` 승인 기록(`ApprovalDecision`, 행위·대상·인자 Digest·Run·기한 고정)을 만들고, Run이 끝나거나 답할 때까지 대기 목록에 둡니다. 기록을 만들지 못하면 바로 거부를 보냅니다. 마스터(`answer_action`, 주체 `master`)나 사용자(`interventions.answer`, 주체 `user`)의 답은 `decide`로 기록하고, 허용이면 전달 직전 `consume`으로 기한·행위·현재 Policy Revision·마스터 권한 상한을 다시 확인합니다. 재확인에 실패하면 기록을 철회하고 Provider에는 거부를 보냅니다. 마스터가 결정할 수 없는 요청에 마스터가 답하면 요청은 대기 목록에 남습니다. 기한(기본 30분, OD-35)이 지나면 기록을 `expired`로 바꾸고 거부를 보낸 뒤 Journal `Control`에 `provider-approval-expired`를 남깁니다. Run이 끝나면 남은 기록을 철회하고, Core가 다시 시작하면 대기 요청은 사라지므로 `pending`·`granted`로 남은 Provider 승인 기록을 철회합니다. 그 Run은 재조정 대상입니다(§14.3). 요청이 마스터가 결정할 수 있는 행위면 Daemon은 그 Plan의 마스터 Turn을 바로 시작해 요청 ID·행위·대상과 남은 시간을 알립니다. Claude의 실행 중 승인(`--permission-prompt-tool stdio`)은 실행 설정 `claude_live_approval`로 켜며 기본은 끔입니다(OD-36). 끄면 허용 목록 밖의 도구는 CLI가 거부합니다. 사용자 전용 요청은 `interventions.list`에 `provider:<요청 ID>` 항목(승인 기록 ID·기한 포함)으로만 보이며, 승인 기록 ID로 답해도 같은 경로로 갑니다(§17).
 
 ## 5. 공통 도메인 및 Task·Artifact 계약
 

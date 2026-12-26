@@ -277,7 +277,12 @@ pub async fn phase1_adapters(
                 }),
                 cancel_grace: CANCEL_GRACE,
             })
-            .with_vscode_listing(VsCodeListing::Listed),
+            .with_vscode_listing(VsCodeListing::Listed)
+            .with_approvals(if defaults.claude_live_approval {
+                telos_adapters::claude::ClaudeApprovals::Prompt
+            } else {
+                telos_adapters::claude::ClaudeApprovals::PolicyOnly
+            }),
         ));
     }
     if let Some(cli) = found(telos_adapters::codex::PROVIDER_ID) {

@@ -1,0 +1,45 @@
+# H3 실환경 E2E — 실제 Provider로 돈 시나리오
+
+| 항목 | 값 |
+|---|---|
+| 작업 ID | PH1-INTEGRATION(H3 E2E), PH1-HOST(Claude 실시간 승인 설정) |
+| 담당 | `claude-opus-5.5/session-c9336d2c` (진행 결정 OD-04) |
+| Branch / Worktree | `ph1/e2e` / `D:\worktree\TelosWeaver\ph1-e2e` |
+| 기준 Commit | `51d429d` (`master`) |
+| 계약 변경 | Wire 없음. `LaunchDefaults.claude_live_approval`(기본 끔, OD-36), 마스터 Prompt의 `propose_completion` 참조 형식 설명 |
+
+## 1. 수정 파일
+
+- `crates/core/tests/phase1/main.rs`(새 시험 대상 `phase1`, 실제 Provider, 모두 `#[ignore]`)
+- `crates/core/src/execution/launch.rs`: `LaunchDefaults.claude_live_approval`
+- `crates/core/src/integration/phase1.rs`: 설정이 켜져 있으면 Claude Adapter를 `ClaudeApprovals::Prompt`로 만듦
+- `crates/core/src/master/output.rs`: `propose_completion`의 `artifacts` 항목 형식(`artifactId`·`versionId`) 설명
+- `crates/core/src/api/phase1.rs`: 승인 요청 알림 문장에 남은 시간(분)
+
+## 2. 시나리오
+
+마스터는 실제 Provider(기본 Claude `haiku`)이며 단계마다 지시문을 받아 결정 하나를 냅니다. 결정이 거부되거나 다른 kind면 세 번까지 다시 묻습니다. Provider는 `TELOS_E2E_MASTER`·`TELOS_E2E_DRAFT`·`TELOS_E2E_REVIEW`·`TELOS_E2E_CODER`·`TELOS_E2E_APPROVER`(`provider:model`)로 바꿉니다.
+
+| 시험 | 대응 | 확인 |
+|---|---|---|
+| `e2e01_draft_review_final` | E2E-01, E2E-13, TASK-09, MASTER-02, ART-01~03, VAL-01, SESS-07 | 비Git `directory` Workspace에서 Claude가 `draft.md`를 쓰고 `file` 검증 통과·완료. 다른 Provider(Agy) 검토 Task가 초안 출력을 `producerTaskId + outputName`으로 받아 Run 입력에 그 Version을 고정하고 `final.md`를 씀, `file` 검증 통과·완료. 원본 프로젝트 폴더는 그대로. 다른 Provider의 Session 포크 요청은 `permission_denied`("the source session belongs to another provider")로 거부. Agy Session의 `native-fork` 요청은 Capability가 없어 기본 Capsule로 대체(`fallback: native-fork → capsule`, `capability: native_fork`)되고 필수 입력은 그대로 |
+| `coding_worktree_command_diff_complete` | §20.3 코딩 경로, GIT-01·04, VERIFY-01·02, WS-01 | Git 저장소에서 Task별 Worktree, Claude가 `src/lib.rs` 수정, Diff Artifact(`workspace-diff`)에 변경, 원본 Branch 파일은 그대로, `command` 검증(설정에 이름 붙인 `cargo-test`, 고정 Revision 임시 Worktree)이 종료 코드 0으로 통과, 완료 |
+| `e2e14_worker_approval_routing` | E2E-14, MASTER-03, SAFE-05, VERIFY-03, UI-03(API 수준), SB-27, 이월 P1-2 | Claude 실행 중 승인을 켠 설정(OD-36, Bash를 차단 목록에서 뺌)에서 Worker가 `git --version`을 Bash로 부르려 하자 `approval_required`(행위 `command_execution`, 대상 `git --version`, 인자 Digest)가 오고 개입 목록에 승인 기록 ID·기한과 함께 보임. 정책이 사용자 전용이면 기록 `userOnly`, 마스터의 `answer_action`은 `user_decision_required`로 거부, 사용자 거부가 전달되어 명령은 실행되지 않고 결과는 `denied`, 기록 `denied`·주체 `user`, 같은 요청의 두 번째 답은 `not_found`. 정책에 `command_execution`을 넣고 재작업하면 요청 도착 때 마스터 Turn이 저절로 시작해 마스터가 허용, 기록 `consumed`·주체 `master`, 결과에 실제 `git version` 출력 |
+
+## 3. 관찰과 미검증
+
+- Agy(`gemini-4-carbon-low`)가 첫 실행에서 파일을 쓰려고 Bash를 부르다 헤드리스 `accept-edits` 정책에 자동 거부되어 Run이 실패했습니다(`tool_denied`, "headless mode auto-denied required actions (Bash)"). Worker 지시에 "파일 쓰기 도구로 쓰고 셸 명령은 쓰지 말 것"을 넣은 뒤로는 통과했습니다. 실패는 설명 가능한 거부로 기록되고 Task는 `Ready`로 돌아왔습니다.
+- 마스터가 `propose_completion`의 `artifacts`에 ID 문자열이나 다른 필드를 넣어 두 번 거부된 뒤 세 번째에 맞췄습니다. 마스터 Prompt에 항목 형식을 적은 뒤의 실행에서는 첫 번에 받아들였습니다.
+- 마스터가 막혔을 때(Writer 잠금으로 실행 거부가 반복될 때) 스스로 `ask_user`로 질문을 연 사례가 있었습니다.
+- E2E-14 첫 시도에서 마스터가 알림의 UTC 기한(`2026-12-26T20:45Z`)을 현지 날짜(12-27)와 비교해 지난 기한으로 오해하고 사용자에게 물었습니다. 알림 문장에 남은 분을 함께 적은 뒤로는 바로 답했습니다. 시험은 마스터가 질문을 열면 사용자로서 "허용으로 답하라"고 답하도록 했습니다(이번 통과 실행에서는 질문 없이 답함).
+- Linux(`psyki-nas`)는 Claude·Antigravity 로그인이 만료되어 실제 Provider 시험을 돌리지 못했습니다(사용자 재로그인 필요). Codex는 사용량 한도가 풀린 뒤 실행합니다.
+
+## 4. 시험
+
+| 명령 | 날짜 | OS/Host | 기대 결과 | 실제 결과 | 종료 상태 | 종류 |
+|---|---|---|---|---|---|---|
+| `cargo test -p telos-core --test phase1 coding -- --ignored --nocapture --test-threads 1` | 2026-12-27 | Windows 11 x64 / Psyki-HOME | 통과 | 1개 통과(30초). 마스터·Worker Claude `haiku` | 0 | 실환경 |
+| `cargo test -p telos-core --test phase1 e2e01 -- --ignored --nocapture --test-threads 1` | 2026-12-27 | 동일 | 통과 | 1개 통과(86초). 마스터·초안 Claude `haiku`, 검토·요약 Agy `gemini-4-carbon-low` | 0 | 실환경 |
+| `cargo test -p telos-core --test phase1 e2e14 -- --ignored --nocapture --test-threads 1` | 2026-12-27 | 동일 | 통과 | 1개 통과(35초). 마스터·Worker Claude `haiku`. 앞선 두 번은 실패: 마스터가 기한을 오해해 질문(위 §3), 진단 추가 전 15분 대기 | 0 | 실환경 |
+| `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check` | 2026-12-27 | 동일 | 회귀·경고 없음 | 436개 통과, 실패 0개, 무시 64개. clippy 통과, fmt 차이 없음 | 0 | 워크스페이스 회귀 |
+| `cargo test --offline --workspace`, `host_linux -- --ignored`, `phase1_h2`(3회), clippy, `cargo fmt --all --check` | 2026-12-27 | Linux x64 / Psyki-NAS | 회귀·경고 없음 | 436개 통과, 실패 0개, 무시 66개. `host_linux` 통과, `phase1_h2` 매회 8개 통과, clippy 통과, fmt 차이 없음 | 0 | 워크스페이스 회귀(`4487eb3`). 실제 Provider E2E는 돌리지 않음(§3) |
