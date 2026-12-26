@@ -136,3 +136,26 @@
 ```
 
 DEC-07은 §5의 소스·바이너리 대조도 반복해 주십시오. 별도 임시 HOME의 팀 미가입 Daemon에서 `rpc.json` PID와 실행 PID를 대조하고 `ps --ppid`, `ss -tunap`, `stat -c '%a %n'`으로 자식, 해당 PID의 통신, 소켓과 토큰 권한 0600을 확인하십시오. 직접 시작한 프로세스만 종료하고 실행 시간과 표본 수를 기록해 주십시오.
+
+## 7. 통합 결과 (PH1-INTEGRATION, 2026-12-27)
+
+작성: `claude-opus-5.5/session-c9336d2c`. 위 1~6절은 Codex(Thread `01a2b364-138a-7151-bb98-83d0b16ef067`)가 썼고, 이 절은 통합 담당이 덧붙였습니다.
+
+### Core 연결
+
+- `Phase1Api::attach_rn`, `rn.status`(요청마다 지금 연결 조회), `rn.send`(최초 접수 시각을 보내기 전에 `api` 멱등 기록 `rn.send.admitted:<키>`에 저장하고 재시도에 다시 씀, 같은 키 재요청은 최신 Receipt를 붙여 돌려줌, 오류 매핑 `conflict`·`invalid_request`·`forbidden`·`not_found`·`unavailable`). `core.health`에 `rn` 구성 요소.
+- `Phase1Daemon::start`가 Host 설정 `rnExecutable`이 있으면 `RnService::start`로 프로젝트별 상태 폴더 아래 `rn`에 띄우고, 종료 때 정지합니다. 없으면 Degraded(설정 안 됨)입니다.
+- Spec v1.5.24 §12.2·§12.3에 위 6절의 Spec 반영 요청과 연결 방식을 넣었습니다.
+- 남은 것: Core 설치 명령에서 RN 설치·제거 호출(6절 4번), 확장 표시.
+
+### 통합 담당이 다시 실행한 시험
+
+| 명령 | 날짜 | OS/Host | 실제 결과 | 종료 상태 | 종류 |
+|---|---|---|---|---|---|
+| `rn-fork`에서 build·`cargo test --workspace --offline`·clippy·fmt | 2026-12-27 | Windows / Psyki-HOME | 208개 통과, clippy·fmt 통과 | 0 | 단위·통합 |
+| 루트 `cargo test --workspace --offline`, clippy, fmt | 2026-12-27 | Windows / Psyki-HOME | 448개 통과, 실패 0개, 무시 69개 | 0 | 회귀 |
+| `client -- --include-ignored`, `phase1_api rn_ -- --include-ignored`, `phase0_rn -- --ignored` | 2026-12-27 | Windows / Psyki-HOME | 11개, 2개, 2개 통과. Codex Sandbox에서 `taskkill`로 실패한 `rn_round_trip_restart_and_stop_with_core`도 통과. `a_managed_run_goes_on_and_cancels_while_rn_is_down`은 실제 Claude 사용 | 0 | 실환경 |
+| `_logs/nas-rn.sh`(Fork build·시험·clippy·fmt, 루트 회귀, `host_linux` RN 있음·없음, 실제 RN 시험, `phase1_h2` 3회, clippy, fmt) | 2026-12-27 | Linux / Psyki-NAS | Fork 216개, 루트 448개 통과(무시 71개). `host_linux`: RN 있음 `rn` ok·`rn.status` available, 없음 degraded. `client` 11개, `phase1_api` RN 2개, `phase0_rn` 재시작 1개 통과 | 0 | 회귀·실환경 |
+
+Linux DEC-07 프로세스·네트워크 관찰(6절 마지막 문단)은 실행하지 않았습니다.
+

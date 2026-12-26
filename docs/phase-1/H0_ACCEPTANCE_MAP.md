@@ -63,11 +63,11 @@ Spec §19.6.2와 배정표 §5에 따라 §18의 P0 항목·혼합 단계 항목
 | DELEG-06 | 기본 Artifact 인계 (P1 Handoff 고도화 제외) | ARTIFACT, CONTEXT | C·I | W | 충족. C·I W·L: `artifact_inputs`(6개). E W: `phase1::e2e01` |
 | DELEG-09 | ACK만으로 Task Completed 처리 금지 | SCHED, MCP | C·I | W | 충족. C·I W·L: `scheduler_tasks::completion_is_explicit_and_releases_dependents`, `phase1_h2`(필수 검증 전 완료 제안은 `completed: false`) |
 | DELEG-10 | 동기 대기 자원·Lock 처리와 불가능한 위임의 명시적 거부 | SCHED, WORKSPACE | C·I | W | 충족. C·I W·L: `scheduler_runs::delegation_that_cannot_run_now_is_refused`, `busy_workspace_is_refused_without_side_effects`, `workspace_locks`. E W: `phase1::e2e01`에서 Writer 소유권 거부가 이유와 함께 마스터에 전달 |
-| COMM-01 | RN Fork 연결, Health·기능·Host 조회 | RN, HOST | I·E | W·L | 미충족. PH1-RN 진행 중(RN 메서드는 API Stub) |
-| COMM-03 | 통제된 RPC 전송 (P1 기존 세션 전달 제외) | RN, HOST | C·E | W | 미충족. PH1-RN 진행 중 |
-| COMM-05 | 전달·실행·검증을 별도 상태·UI로 구분 | EXT, HOST | C·E | W·R | 미충족. RN 전달 상태 UI 미구현(PH1-RN·EXT) |
-| COMM-07 | RPC 중복·TTL 검사 (P1 종단 시험 제외) | RN | C·I | W | 미충족. PH1-RN 진행 중 |
-| COMM-08 | Fork/RPC 비호환 오류와 Degraded 표시 | RN, EXT | C·E | W | 미충족. PH1-RN 진행 중 |
+| COMM-01 | RN Fork 연결, Health·기능·Host 조회 | RN, HOST | I·E | W·L | 충족. I W·L: `phase1_api::rn_methods_report_unavailable_without_a_connected_rn`, `client::incompatible_or_degraded_health_never_reports_available`. E W·L: `phase1_api::rn_send_through_the_api_reaches_a_cli_mailbox_once`(실제 `telos-rn`), `host_linux`(L 실 Daemon이 `rnExecutable`로 RN을 띄우고 `rn.status` 사용 가능), `phase0_rn::rn_round_trip_restart_and_stop_with_core` |
+| COMM-03 | 통제된 RPC 전송 (P1 기존 세션 전달 제외) | RN, HOST | C·E | W | 충족. C W·L: `client::controlled_envelope_pins_expiry_sender_and_receipt_id`, Fork `core_reaches_attached_sessions_only_and_hears_their_receipts_and_replies`. E W·L: `phase1_api::rn_send_through_the_api_reaches_a_cli_mailbox_once`(같은 Host CLI 메일함, 다른 Host 거부) |
+| COMM-05 | 전달·실행·검증을 별도 상태·UI로 구분 | EXT, HOST | C·E | W·R | 부분. C W·L: Receipt 상태(queued·delivered·expired)를 접수와 분리해 돌려줌(`phase1_api::rn_send_*`, `client::controlled_send_replay_expiry_and_disconnect`). 확장 UI 표시 E 미검증(W·R) |
+| COMM-07 | RPC 중복·TTL 검사 (P1 종단 시험 제외) | RN | C·I | W | 충족. C·I W·L: `client::controlled_send_replay_expiry_and_disconnect`(같은 키 한 번 전달, 다른 본문 충돌, TTL 범위·만료), `phase1_api::rn_send_*`(API 재시도 시 최초 접수 시각 유지, 충돌 `conflict`) |
+| COMM-08 | Fork/RPC 비호환 오류와 Degraded 표시 | RN, EXT | C·E | W | 부분. C W·L: `client::incompatible_or_degraded_health_never_reports_available`, `phase1_api::rn_methods_report_unavailable_*`(Health `rn` Degraded와 이유). 확장 표시 E 미검증 |
 | COMM-10 | Artifact 참조 원칙 (P1 Attached 제외) | ARTIFACT, RN | C | W | 부분. C W·L: Artifact 참조 원칙은 `artifact_*`. RN 쪽 미구현 |
 
 ### 1.4 Workspace·Artifact·Validation (§18.4)
@@ -96,18 +96,18 @@ Spec §19.6.2와 배정표 §5에 따라 §18의 P0 항목·혼합 단계 항목
 
 | ID | P0 범위 | 담당 | 수준 | 환경 | 결과 (H3) |
 |---|---|---|---|---|---|
-| RN-01 | Windows/Linux Build·설치·제거 재현 | RN | E | W·L | 미충족. PH1-RN 진행 중 |
-| RN-02 | Health/Discovery/Message RPC 계약·Version | RN | C·E | W | 미충족. PH1-RN 진행 중 |
-| RN-03 | Envelope·상관 ID 계약 (P1 종단 제외) | RN, CONTRACT | C | W | 미충족. PH1-RN 진행 중 |
-| RN-07 | Schema·Backup 기준 (P1 Migration 제외) | RN | C | W | 미충족. PH1-RN 진행 중 |
-| RN-08 | Fork 패치 기록 (P1 Upstream 추적 제외) | RN | 문서 | — | 미충족. PH1-RN 진행 중 |
-| RN-09 | 제거·유지 처리표 (Phase 0 완료, 회귀만) | RN | 회귀 | W·L | 회귀 대기. `phase0_rn` 기본 시험은 W·L 통과, 실제 `telos-rn` 시험(`#[ignore]`)은 PH1-RN 통합 때 실행 |
-| RN-10 | 제거 대상 정리 (Phase 0 완료, 회귀만) | RN | 회귀 | W·L | 회귀 대기(RN-09와 같음) |
-| RN-11 | 신원·Endpoint 정체성 (Phase 0 완료, 회귀만) | RN | 회귀 | W | 회귀 대기(RN-09와 같음) |
-| RN-12 | 제거 결과 검증·재유입 거부 (Phase 0 완료, 회귀만) | RN | 회귀 | W·L | 회귀 대기(RN-09와 같음) |
+| RN-01 | Windows/Linux Build·설치·제거 재현 | RN | E | W·L | 부분. E W·L: `rn-fork` `cargo build --offline --locked`·시험(W 208개, L 216개), 격리 설치·제거 `client::isolated_setup_and_removed_cli_entry_points`·`isolated_setup_preserves_other_agents_and_edited_plugins`(W·L). 실제 사용자 설정·실제 Provider 반영은 미검증 |
+| RN-02 | Health/Discovery/Message RPC 계약·Version | RN | C·E | W | 충족. C·E W·L: `client`(hello·health·discover·send, 11개, 실제 Fork 포함), `phase1_api::rn_send_*`, `host_linux`(Health의 RPC·Fork·Upstream Commit) |
+| RN-03 | Envelope·상관 ID 계약 (P1 종단 제외) | RN, CONTRACT | C | W | 충족. C W·L: `client::controlled_envelope_pins_expiry_sender_and_receipt_id`(발신자 고정, 기한·상관 ID, Receipt ID 확인) |
+| RN-07 | Schema·Backup 기준 (P1 Migration 제외) | RN | C | W | 충족. C W·L: Fork `store::receipt_tests`(이전 Schema Backup, 최근 3개 보관, 재시작 뒤 상태) |
+| RN-08 | Fork 패치 기록 (P1 Upstream 추적 제외) | RN | 문서 | — | 충족. 문서: `rn-fork/TELOSWEAVER.md` 패치 목록, [PH1-RN 증거](evidence/PH1-RN/README.md) |
+| RN-09 | 제거·유지 처리표 (Phase 0 완료, 회귀만) | RN | 회귀 | W·L | 충족. W·L: `phase0_rn` 실제 `telos-rn` 시험 통과, [PH1-RN 증거](evidence/PH1-RN/README.md) §5 DEC-07 대조(W) |
+| RN-10 | 제거 대상 정리 (Phase 0 완료, 회귀만) | RN | 회귀 | W·L | 충족(RN-09와 같음). 제거 파일·의존성 재유입 없음(W 소스·바이너리 대조, L Fork 빌드·시험) |
+| RN-11 | 신원·Endpoint 정체성 (Phase 0 완료, 회귀만) | RN | 회귀 | W | 충족. W·L: `client` 실제 Fork 시험(Endpoint 신원·Host 불일치 거부), `phase1_api::rn_send_*` |
+| RN-12 | 제거 결과 검증·재유입 거부 (Phase 0 완료, 회귀만) | RN | 회귀 | W·L | 충족. W: 제거 명령 종료 코드 2·RPC `unknown_method`·바이너리 문자열 0건(PH1-RN §5). L: Fork 시험 통과. Linux 프로세스·네트워크 관찰은 미실행 |
 | CFG-01 | 설정 계층·우선순위·출처·해시 | CONFIG | C·I | W | 충족. C·I W·L: `config_layers`(8개) |
 | CFG-02 | 권한 상한의 교집합과 하위 위임 적용 | CONFIG, MASTER | C·I | W | 충족. C·I W·L: `config_layers::only_host_may_grant_and_all_scopes_can_narrow` |
-| CFG-03 | RN·Task MCP 설치 설정 소유권·사용자 변경 보존 | RN, MCP, CONFIG | I·E | W | 부분. I W·L: `config_install`(8개), Adapter `task_mcp_*`(사용자 파일 보존). E W: Claude·Agy `env_task_mcp_*`. RN 설치 설정 미구현 |
+| CFG-03 | RN·Task MCP 설치 설정 소유권·사용자 변경 보존 | RN, MCP, CONFIG | I·E | W | 부분. I W·L: `config_install`(8개), Adapter `task_mcp_*`, Fork 설치 소유 기록·Backup·Diff·복원(`setup_backs_up_and_restores_only_unchanged_files`, `remove_preserves_modified_mcp_hook_groups_and_later_additions`). E W: Claude·Agy `env_task_mcp_*`. Core 설치 명령에서 RN 설치 호출은 미연결 |
 | OPS-01 | UI 수명 분리, 프로젝트별 단일 Scheduler 소유권 | SCHED, HOST, EXT | I·E | W·R | 부분. I W·L: `persistence_recovery::second_open_is_rejected_while_in_use`. E W: 확장 `test:host`(Extension Host 종료 뒤 Core 생존). R 미검증 |
 | OPS-02 | 로그·큐·컨텍스트 상한과 느린 UI | HOST, EXT | C·I | W | 충족. C·I W·L: `host_api::oversized_frame_receives_required_error_then_eof`, `api_replays_finished_run_and_unsubscribes_live_run`, `runtime_native::output_backpressure_cannot_block_termination`, `host_executor::event_count_and_size_limits_fail_the_run_as_resource_limit`(이벤트 수·총량·단일 크기 상한), 확장 `feed.test.cjs` |
 | OPS-03 | 유실 탐지·안전 보류 (P1 전체 재조정 제외) | PERSIST, SCHED, HOST | C·I | W | 충족. C·I W·L: `scheduler_recovery`, `host_executor::restart_keeps_results_and_holds_unfinished_runs` |
@@ -117,7 +117,7 @@ Spec §19.6.2와 배정표 §5에 따라 §18의 P0 항목·혼합 단계 항목
 | UI-04 | 내장 파일·Diff 보기 | EXT | E | W·R | 미검증. 확장 단위 시험만 |
 | UI-06 | Task/Artifact/검증 상세 (P1 Session 상세 제외) | EXT | E | W | 미검증. 확장 단위 시험만 |
 | UI-07 | Reload 후 기록·상태 재조회 | EXT, HOST | E | W·R | 부분. 확장 `test:core`(재연결·Journal 재조회, W·L), `test:host`(W). R 미검증 |
-| UI-10 | RN 오류·버전 (P1 상세 Health 제외) | EXT, RN | E | W | 미충족. RN 미통합 |
+| UI-10 | RN 오류·버전 (P1 상세 Health 제외) | EXT, RN | E | W | 부분. Core가 `core.health`의 `rn`(버전·Commit·이유)과 `rn.status`를 제공(W·L). 확장 화면 E 미검증 |
 | SAFE-01 | 명령·파일·네트워크 실행 범위 집행 | MASTER, CONFIG, 세 Provider | C·I·E | W·L | 부분. C·I W·L: `host_executor::policy_rejects_runs_outside_the_configured_ceiling`, `validation_validator::unknown_command_*`. E W: Claude·Agy `env_tool_denied`, Codex W·L. Claude·Agy Linux 미검증 |
 | SAFE-02 | 위임·동시성·전체 작업 상한 | SCHED, MASTER | C·I | W | 충족. C·I W·L: `scheduler_tasks::depth_and_plan_task_limits_are_enforced`, `scheduler_runs::concurrency_limit_queues_requests_in_order` |
 | SAFE-03 | Timeout/Cancel/Kill과 자식 종료 확인(이월 P1-5) | HOST, 세 Provider | I·E | W·L | 부분. I W·L: `runtime_native`(19개), `host_execution::accepted_cancel_does_not_mask_unconfirmed_process_or_children`. E W: `env_cancel_terminates_process_tree`(Claude·Agy), Codex W·L. 이월 P1-5 Core 프로세스 증거 미구현(SB-12·13), Claude·Agy Linux 미검증 |
@@ -128,10 +128,10 @@ Spec §19.6.2와 배정표 §5에 따라 §18의 P0 항목·혼합 단계 항목
 | SAFE-08 | Task MCP 인증·Project/Run Scope | MCP, HOST | C·I | W | 충족(W). C·I W·L: `phase1_api::connection_scopes_separate_clients_from_task_credentials`. E W: `phase1_mcp_live`(자격 폐기 확인) |
 | SAFE-09 | 외부 콘텐츠의 권한·정책 승격 금지 | CONTEXT, MASTER | C·I | W | 충족. C·I W·L: `context_snapshot::prompt_separates_instructions_from_material` |
 | SAFE-10 | 단일 실행 Host 식별 (P2 다중 Host 제외) | CONFIG, HOST | C·I | W·L | 충족. C·I W·L: `config_layers::host_bound_keys_reject_entire_project_and_task`, `workspace_modes::other_hosts_and_p1_modes_are_rejected`, `host_linux`(L 실 Daemon) |
-| SAFE-11 | Agent 메시지의 출처·실행 권한 구분 | RN, MASTER | C·I | W | 미충족. RN 메시지 경로 미통합(PH1-RN) |
-| SAFE-12 | RN 장애 중 Managed Run 추적·취소·결과 보존 | RN, HOST | I·E | W | 부분. I W·L: `host_execution::degraded_rn_health_does_not_gate_run_start_tracking_replay_or_cancel`. RN 실제 장애 E 미실행 |
+| SAFE-11 | Agent 메시지의 출처·실행 권한 구분 | RN, MASTER | C·I | W | 충족. C·I W·L: `rn.send`는 같은 Host CLI 메일함 `pull`만, 발신자 고정(`client::controlled_envelope_*`, Fork `core_reaches_attached_sessions_only_*`), 접수는 실행 권한 아님(Spec §12.2 v1.5.24) |
+| SAFE-12 | RN 장애 중 Managed Run 추적·취소·결과 보존 | RN, HOST | I·E | W | 충족(W). I W·L: `host_execution::degraded_rn_health_does_not_gate_run_start_tracking_replay_or_cancel`. E W: `phase0_rn::a_managed_run_goes_on_and_cancels_while_rn_is_down`(실제 Claude). L E 미실행 |
 | SAFE-13 | 중복 결정·전달·재실행 방지, 결과 불명 재조정 | PERSIST, SCHED | C·I | W | 충족. C·I W·L: `persistence_store::duplicate_idempotency_key_never_applies_twice`, `master_controller::idempotency_replays_and_conflicts`, `host_execution::duplicate_start_is_single_execution_and_changed_content_conflicts`, `scheduler_recovery` |
-| SAFE-14 | 메시지 수신 승인과 실행 승인 분리 | RN, MASTER | C·I | W | 미충족. RN 메시지 경로 미통합(PH1-RN) |
+| SAFE-14 | 메시지 수신 승인과 실행 승인 분리 | RN, MASTER | C·I | W | 충족. C·I W·L: Receipt는 전달 상태뿐이며 승인·Task 결과로 쓰지 않음(`phase1_api::rn_send_*`, Spec §12.2 v1.5.24). 실행 승인은 승인 기록 경로만(`validation_approvals`) |
 
 §18.6(첫 확장·후속 자동화)에는 P0 항목이 없습니다.
 
@@ -146,9 +146,9 @@ E2E는 INTEGRATION이 `crates/core/tests/phase1/`에 두고 각 단계의 담당
 | E2E-04 | 동시성 1·Writer Lock 아래 자식 위임, 진행 또는 즉시 설명 가능한 거부 | TASK-03, DELEG-01·04·10, GIT-02 | SCHED, MCP, WORKSPACE | I·E | W | 부분. I W·L: `scheduler_runs`(concurrency_limit_*, busy_workspace_*, delegation_runs_*, delegation_that_cannot_run_now_is_refused). E W: Writer 소유권 거부(`phase1::e2e01` 관찰), 실제 Worker의 자식 위임(`phase1_mcp_live::real_worker_delegates_a_child_through_task_mcp`). 동시 실행 상한으로 인한 실제 위임 거부는 실환경 미실행 |
 | E2E-05 | 승인 뒤 결과·행위 변경, 이전 승인 재사용 차단 | VERIFY-03·07, SAFE-05, GIT-05·08 | VALIDATION, WORKSPACE, MASTER | I | W | 충족. I W·L: `validation_approvals::approval_rejects_target_action_and_policy_mismatch`, `approval_consume_succeeds_exactly_once`, `workspace_git::merge_requires_the_exact_approved_head`, `phase1_h2::provider_approval_is_rechecked_*` |
 | E2E-06 | 취소/완료 경합·이전 Run 지연, 확정 상태와 새 결과 보호 | TASK-06, DELEG-09, SAFE-13 | SCHED, PERSIST, HOST | I | W | 충족. I W·L: `scheduler_runs::cancel_wins_over_a_late_success`, `late_report_of_an_older_run_does_not_touch_the_task`, `host_execution::accepted_cancel_preserves_actual_completed_or_failed_outcome` |
-| E2E-07 | UI/RN/Core/마스터 장애, 보존·안전 보류 (P1 재개 제외) | SESS-05, OPS-03, SAFE-06·12, MASTER-04 | PERSIST, SCHED, HOST, RN, EXT | I·E | W·R | 부분. I W·L: `scheduler_recovery`, `host_executor::restart_keeps_results_*`, `host_execution::degraded_rn_*`, `phase1_h2::restart_revokes_*`. E W: `phase1_h1` 재시작, 확장 `test:host`. RN 장애·R 미검증 |
+| E2E-07 | UI/RN/Core/마스터 장애, 보존·안전 보류 (P1 재개 제외) | SESS-05, OPS-03, SAFE-06·12, MASTER-04 | PERSIST, SCHED, HOST, RN, EXT | I·E | W·R | 부분. I W·L: `scheduler_recovery`, `host_executor::restart_keeps_results_*`, `host_execution::degraded_rn_*`, `phase1_h2::restart_revokes_*`. E W: `phase1_h1` 재시작, 확장 `test:host`. E W: `phase0_rn::a_managed_run_goes_on_and_cancels_while_rn_is_down`(RN 장애 중 Managed Run). R 미검증 |
 | E2E-08 | 대량 스트림·느린 UI·부분 JSON·디스크 부족, 상한·제어 이벤트·진단 | OPS-02, SAFE-04 | HOST, EXT, PERSIST | I | W | 부분. I W·L: `host_api::oversized_frame_*`, `persistence_recovery::full_storage_fails_the_write_without_partial_state`, `host_executor::invalid_event_sequences_are_interrupted`, `runtime_native::oversized_line_is_not_forwarded_as_protocol_data`, `host_executor::event_count_and_size_limits_fail_the_run_as_resource_limit`, SAFE-04 마스킹 |
-| E2E-09 | 기존 MCP/Hook 환경의 설치·수정·제거, 사용자 설정 보존 | CFG-03 | RN, MCP, CONFIG | E | W | 부분. I W·L: `config_install`, Adapter `task_mcp_preserves_existing_agents_directory_and_user_files`. E W: `env_task_mcp_*`. RN 설치·제거 미구현 |
+| E2E-09 | 기존 MCP/Hook 환경의 설치·수정·제거, 사용자 설정 보존 | CFG-03 | RN, MCP, CONFIG | E | W | 부분. I W·L: `config_install`, Adapter `task_mcp_preserves_existing_agents_directory_and_user_files`. E W: `env_task_mcp_*`. Fork 독립 설치·제거(`client::isolated_setup_*`, W·L). Core 설치 명령의 RN 설치·제거 미연결 |
 | E2E-13 | 다른 Provider·포크 미지원·실패, Capsule/Fresh 대체와 필수 입력 유지 | FORK-03, SESS-07, AGENT-03 | CONTEXT, 세 Provider | I·E | W | 충족(W). E W: `phase1::e2e01`(다른 Provider 포크 `permission_denied`, Agy `native-fork` → Capsule, 입력 유지). I W·L: `scheduler_runs::session_strategy_*` |
 | E2E-14 | Worker 승인·권한 초과·마스터 장애, 권한·중복 차단 (P1 재개 제외) | VERIFY-06, SAFE-05·13, MASTER-04, 이월 P1-2(실시간 승인) | MASTER, HOST, VALIDATION, CLAUDE | I·E | W | 충족(W, P0). E W: `phase1::e2e14_worker_approval_routing`(35초). I W·L: `phase1_h2`(승인 기록·기한·재확인·재시작 철회·마스터 자동 Turn), `master_controller::late_decisions_*` |
 
