@@ -17,7 +17,9 @@
 | OD-01 | PH1-CODEX | Codex CLI에 맡깁니다. 통합 담당이 CLI를 직접 실행합니다 | 사용자 지정 | 적용 |
 | OD-02 | PH1-AGY | Antigravity CLI(`agy`)에 맡깁니다. 통합 담당이 CLI를 직접 실행합니다 | 사용자 지정 | 적용 |
 | OD-03 | PH1-CONFIG, PH1-RN | PH1-CODEX를 마친 뒤 같은 방식으로 Codex CLI에 맡깁니다. 두 작업은 계약만 쓰고 다른 미완 작업에 기대지 않아 위임하기 쉽습니다 | 권장안 | 적용 |
-| OD-04 | PH1-ARTIFACT, PH1-WORKSPACE, PH1-CONTEXT, PH1-HOST, PH1-MASTER, PH1-MCP, PH1-VALIDATION, PH1-EXT | 통합 담당이 직접 합니다. 순서는 ARTIFACT → WORKSPACE → HOST·MASTER(H1) → CONTEXT → MCP·VALIDATION → EXT입니다. H1 경로와 Core 모듈 사이의 연결이 많아 한 담당이 맡는 편이 통합 비용이 작습니다 | 권장안 | 적용 |
+| OD-04 | PH1-ARTIFACT, PH1-WORKSPACE, PH1-CONTEXT, PH1-HOST, PH1-MASTER, PH1-MCP | 통합 담당이 직접 합니다. 순서는 ARTIFACT → WORKSPACE → HOST·MASTER(H1) → CONTEXT → MCP·VALIDATION → EXT였습니다. H1 경로와 Core 모듈 사이의 연결이 많아 한 담당이 맡는 편이 통합 비용이 작습니다 | 권장안 | 변경(2026-12-27, PH1-VALIDATION을 OD-06, PH1-EXT를 OD-07로 이동) |
+| OD-06 | PH1-VALIDATION | Antigravity CLI에 맡깁니다(OD-13 방식). H1 뒤 남은 작업을 나눠 진행하려는 것입니다. 다른 모듈과 연결이 적고(Store·Scheduler·Artifact·Workspace·Config의 공개 인터페이스만 씀) Provider 실행이 필요 없어 위임하기 쉽습니다. Codex는 PH1-RN에 쓰고 있고 사용량 한도가 공유되므로 고르지 않았습니다 | 권장안 | 적용 |
+| OD-07 | PH1-EXT | Antigravity CLI에 맡깁니다(OD-13 방식). Core API `1.0` 병합 뒤 Extension만 고치는 작업이라 Core와 겹치지 않고, 통합 담당은 그동안 승인·개입 연결과 마스터 나머지 kind를 진행합니다. 실제 Core 시험에서 `plans.create`·`plans.message`는 쓰지 않게 했습니다(실제 Provider 호출 방지) | 권장안 | 적용 |
 | OD-05 | 서브 에이전트 | 쓰지 않습니다. 사용자가 요청하면 다시 판단합니다 | 기존 사용자 원칙 | 적용 |
 
 ## 2. 위임 CLI 실행 방식
@@ -26,7 +28,7 @@
 |---|---|---|---|---|
 | OD-10 | 작업 위치 | 작업마다 `D:\worktree\TelosWeaver\ph1-<작업>` Worktree와 `ph1/<작업>` Branch를 쓰고, CLI는 그 Worktree를 작업 폴더로 실행합니다. 대표 저장소 작업 트리에서는 실행하지 않습니다 | 착수 지시 §1 | 적용 |
 | OD-11 | 세션 보존 | 위임 작업의 세션은 지우거나 Archive하지 않고 남깁니다. Codex는 App Server Thread(`source: vscode`), Antigravity는 `--app_data_dir=antigravity --project TelosWeaver`로 실행해 VS Code 확장 목록에 나오게 합니다([CLI 세션 표시 문서](../AGENT_CLI_VSCODE_SESSIONS.md) A3·C3). 병합 때 지우는 대상은 Adapter 실환경 시험이 만든 시험 세션과 환경 점검 세션뿐입니다 | 사용자 지정 | 적용 |
-| OD-12 | Codex 실행 | `codex app-server`를 [참고 클라이언트](../phase-0/evidence/PH0-CODEX/req022_app_server.py)로 실행합니다. 확장에 딸린 CLI, 사용자 기본 모델(현재 `gpt-6.3-astra`), effort `high`를 씁니다. `workspace-write` Sandbox, 네트워크 꺼짐, 승인 정책 `never`, 사용자 MCP 서버는 끕니다. 첫 Turn 뒤 후속 지시는 같은 Thread에 `--resume <ID>`로 보냅니다 | 권장안 | 적용 |
+| OD-12 | Codex 실행 | `codex app-server`를 [참고 클라이언트](../phase-0/evidence/PH0-CODEX/req022_app_server.py)로 실행합니다. 확장에 딸린 CLI, 사용자 기본 모델(현재 `gpt-6.3-astra`), effort `high`를 씁니다. `workspace-write` Sandbox, 네트워크 꺼짐, 승인 정책 `never`, 사용자 MCP 서버는 끕니다. 첫 Turn 뒤 후속 지시는 같은 Thread에 `--resume <ID>`로 보냅니다. VS Code 확장이 그 Thread를 열고 있어 Resume가 거부되면("active writer") `--fork <ID>`로 새 Thread를 만들어 보내고 배정표에 Fork ID를 적습니다. 사용량 한도로 Turn이 중단되면 재설정 시각 뒤 같은 Thread를 이어 갑니다. 그동안 담당을 바꾸지 않습니다 | 권장안 | 적용 |
 | OD-13 | Antigravity 실행 | `~\.gemini\bin\agy.exe`를 `--mode auto`, `--disable-slash-commands`, stream-json 입출력, 모델 `gemini-4-neon-high`로 실행합니다. 후속 지시는 `--conversation <ID>`로 보냅니다. Antigravity Shell에서 `rust-lld`가 Windows SDK를 찾지 못하므로, 실행 전에 `vcvars64.bat`에서 얻은 `LIB`·`LIBPATH`·`INCLUDE`를 프로세스 환경에 넣습니다(2026-12-27 점검) | 권장안 | 적용 |
 | OD-14 | 커밋 | 위임받은 CLI는 파일만 고치고 커밋하지 않습니다. Codex Sandbox는 대표 저장소 `.git` 쓰기를 막으므로 Worktree에서 커밋할 수 없습니다(2026-12-27 점검). 두 Provider를 같은 방식으로 맞춥니다. 통합 담당이 변경을 검토하고 그 작업 Branch에 `Co-authored-by` 표시와 함께 커밋합니다. 배정표의 착수·완료 기록도 통합 담당이 적습니다 | 권장안 | 적용 |
 | OD-15 | 지시 내용 | 착수 지시 §1·§3의 자기 절, Spec §19.6, 배정표, AGENTS.md를 읽게 하고 독점 경로만 수정하게 합니다. 계약 변경이 필요하면 코드를 바꾸지 말고 요청 초안을 증거 문서에 적고 멈추게 합니다 | 착수 지시 §1 | 적용 |
@@ -35,7 +37,7 @@
 
 | ID | 항목 | 결정 | 출처 | 상태 |
 |---|---|---|---|---|
-| OD-20 | Linux Host | `Psyki-NAS`(SSH 별칭, Windows OpenSSH와 Bitwarden SSH Agent, 사용자 `gth1919`)를 씁니다. Rust는 로그인 Shell의 `~/.cargo/bin`에 있습니다 | 사용자 지정 | 적용 |
+| OD-20 | Linux Host | `Psyki-NAS`(SSH 별칭, Windows OpenSSH와 Bitwarden SSH Agent, 사용자 `gth1919`)를 씁니다. Rust는 로그인 Shell의 `~/.cargo/bin`에 있습니다. Node는 nvm으로 설치돼 있어 비대화형 Shell에서는 `. ~/.nvm/nvm.sh`를 먼저 실행합니다. 시험용 Worktree는 `~/tw-<작업>`에 두고 병합 뒤 지웁니다 | 사용자 지정 | 적용 |
 | OD-21 | Linux 공용 Clone | 통합 담당이 `~/TelosWeaver`를 다시 만들고, 대표 저장소의 로컬 Commit을 SSH로 직접 보냅니다. GitHub push를 거치지 않습니다 | 권장안 | 적용 |
 | OD-22 | 실환경 시험 | H1·H2·H3과 Provider 실환경 시험은 매번 묻지 않고 실행합니다. 가벼운 시험 모델(H0 D10)과 저장소 밖 일회용 폴더만 쓰고, 사용량 한도에 걸리면 기다렸다가 다시 실행합니다 | 권장안 | 적용 |
 | OD-23 | Remote SSH 화면 경로 | VS Code Remote SSH 화면 조작은 통합 담당이 할 수 없습니다. SSH 명령 실행 증거는 통합 담당이 모으고, 화면 경로 확인 항목은 H3 보고에서 사용자 확인 항목으로 따로 적습니다 | 권장안 | 적용 |
@@ -43,8 +45,32 @@
 | OD-25 | GitHub push | 사용자가 요청할 때만 합니다 | 기존 사용자 원칙 | 적용 |
 | OD-26 | 게이트 판정 | H1·H2는 통합 담당이 판정해 배정표에 기록합니다. H3은 통합 담당이 근거를 모아 보고하고 사용자가 확정합니다(Spec §19.6.5) | Spec | 적용 |
 
+## 4. 실행 기본값
+
+설정 계약(§13.1)에 아직 키가 없는 Provider 실행 조건과 시험 구성입니다. 설정 키를 추가하면 그 값이 이 기본값을 대신합니다.
+
+| ID | 항목 | 결정 | 출처 | 상태 |
+|---|---|---|---|---|
+| OD-30 | Provider 실행 기본값 | `execution::LaunchDefaults`. Claude: 쓰기 Run `acceptEdits`, 허용 도구 `Read·Write·Edit·Glob·Grep`, 막는 도구 `Bash·WebFetch·WebSearch`, `settingSources=user`. 읽기 전용·마스터 Run은 `default`이며 쓰기 도구를 막고 마스터는 도구 없음. Codex: `effort=medium`, 쓰기 Run `workspace-write`, 읽기·마스터 `read-only`, 실행 중 승인 거부, Run 제한 30분. Antigravity: 쓰기 Run `accept-edits`, 읽기·마스터는 CLI 기본(검토 요청), 승인된 폴더를 `--add-dir`로 지정. 모델은 Task가 정하지 않으면 설정의 `providers.<id>.models` 첫 항목(마스터는 `master.model`) | 권장안(Phase 0 실환경 시험의 값) | 적용 |
+| OD-31 | 기본 예산 Profile | 설정에 `budgetProfiles`가 없으면 `default` 하나를 씁니다: 제어 한도 `ControlLimits::default()`(Provider 동시 1, 위임 깊이 3, Plan Task 32, 실행 재시도 1, 재작업 2), Run 1800초, 대기 3600초, 비용 상한 없음 | 권장안 | 적용 |
+| OD-32 | H1 시험 구성 | 마스터와 Worker 모두 Claude `haiku`(H0 D6 기본 마스터 Provider, D10 가벼운 모델). `TELOS_H1_PROVIDER`·`TELOS_H1_MODEL`로 바꿉니다. 재시작 B의 미완 Run은 마스터 대신 Core(`Actor::User`)가 시작해 시점을 고정합니다 | 권장안 | 적용 |
+| OD-33 | Phase 1 Daemon 구성 | `telos-weaver serve`는 `--policy`가 없으면 Phase 1 Daemon(API `1.0`), 있으면 Phase 0 구성. Worker 기본 틀은 마스터와 같은 Provider의 `providers.<id>.models` 첫 모델, 출력 하나(`answer`, 텍스트), Git 저장소면 Task별 Git Worktree 쓰기·`workspace-write`, 아니면 Workspace 없음·`read-only`, Turn 제한 1800초. Task MCP 자격은 상태 디렉터리 `task-mcp/`에 Run마다 파일 하나, Core 재시작 뒤 이어 쓰지 않음. 시작 때 세 Provider CLI를 동시에 탐지 | 권장안 | 적용(`6f04d88`) |
+| OD-34 | 마스터 제어 Turn과 동시 실행 상한 | 마스터 제어 Turn(`role: master`)은 Provider 동시 실행 수에 세지 않고 대기열에도 넣지 않습니다. 기본 상한 1(OD-31)에서 마스터와 Worker가 같은 Provider를 쓰면 Worker가 승인·자식을 기다리는 동안 마스터가 판단하지 못했기 때문입니다(§13.2 제어용 여유). Worker끼리는 상한을 지킵니다. 마스터 Turn은 Plan마다 한 번에 하나입니다 | 권장안 | 적용(`a14d280`) |
+| OD-35 | Provider 승인 요청의 기한과 마스터 알림 | 응답 기한은 요청을 받은 때부터 30분(`DEFAULT_APPROVAL_TIMEOUT`, `Phase1Options::approval_timeout`으로 바꿈)이고 지나면 거부합니다. Provider 프로세스가 답을 기다리며 오래 멈추지 않게 하면서 사용자가 자리를 비운 짧은 시간은 견디는 값입니다. 마스터 Turn 자동 시작은 현재 정책의 `masterApprovableActions`에 있는 행위일 때만 합니다. 사용자 전용 요청은 마스터가 답할 수 없어 Turn을 쓰지 않고 개입 목록으로만 알립니다 | 권장안 | 적용(SB-27) |
+| OD-36 | Claude 실행 중 승인 기본값 | `LaunchDefaults.claude_live_approval`은 기본 끔입니다. 켜면 Claude 쓰기 Run을 `--permission-prompt-tool stdio`로 시작해 허용·차단 목록(OD-30) 밖의 도구 요청을 승인 요청으로 받습니다(§4.3). 끈 채로 두는 이유는 OD-30의 차단 목록이 이미 위험 도구를 막고, 켜면 사용자가 자리를 비운 동안 Run이 기한(OD-35)까지 멈춰 있기 때문입니다. H3 E2E-14는 켠 설정으로 확인합니다 | 권장안 | 적용(`ph1/e2e`) |
+| OD-37 | 비밀정보 마스킹 범위와 형식 | 대상은 Provider 이벤트와 검증 명령 로그(저장 전)입니다. Worker 출력 Artifact는 작업 결과라 가리지 않습니다. 알려진 값(살아 있는 Task MCP 토큰)은 값 그대로, 흔한 형식(API 키 접두사·`Bearer`·PEM 개인 키·비밀 이름 대입)은 모양으로 찾아 `[masked:<종류>]`로 바꿉니다. 64자리 16진수처럼 Digest와 같은 모양은 모양만으로 가리지 않습니다(Commit·Digest 오탐 방지). 형식 목록은 `execution::mask`에 있고 늘릴 수 있습니다 | 권장안 | 적용(`ph1/safe04`) |
+
 ## 변경 기록
 
 | 날짜 | 변경 | 기록자 |
 |---|---|---|
 | 2026-12-27 | 처음 작성 | `claude-opus-5.5/session-c9336d2c` |
+| 2026-12-27 | OD-12에 Fork·사용량 한도 처리, OD-20에 nvm·Worktree 위치 추가 | `claude-opus-5.5/session-c9336d2c` |
+| 2026-12-27 | §4 실행 기본값(OD-30~32) 추가 | `claude-opus-5.5/session-c9336d2c` |
+| 2026-12-27 | OD-06 추가(PH1-VALIDATION을 Antigravity CLI로), OD-04에서 PH1-VALIDATION 제외 | `claude-opus-5.5/session-c9336d2c` |
+| 2026-12-27 | OD-33 추가(Phase 1 Daemon 구성) | `claude-opus-5.5/session-c9336d2c` |
+| 2026-12-27 | OD-07 추가(PH1-EXT를 Antigravity CLI로), OD-04에서 PH1-EXT 제외 | `claude-opus-5.5/session-c9336d2c` |
+| 2026-12-27 | OD-34 추가(마스터 제어 Turn과 동시 실행 상한) | `claude-opus-5.5/session-c9336d2c` |
+| 2026-12-27 | OD-35 추가(Provider 승인 요청의 기한과 마스터 알림) | `claude-opus-5.5/session-c9336d2c` |
+| 2026-12-27 | OD-36 추가(Claude 실행 중 승인 기본값) | `claude-opus-5.5/session-c9336d2c` |
+| 2026-12-27 | OD-37 추가(비밀정보 마스킹 범위와 형식) | `claude-opus-5.5/session-c9336d2c` |

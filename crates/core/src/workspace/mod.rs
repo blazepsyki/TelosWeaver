@@ -2,6 +2,12 @@
 //!
 //! 쓰기 Task는 상태 디렉터리 아래 Worktree에서 실행합니다(H0 D9). 원본 Branch 반영은 승인된 Revision의
 //! 로컬 Merge Commit뿐이며 push하지 않습니다. 잠금은 [`crate::persistence::Store`]의 `AcquireLock`으로 기록합니다.
+//! 구현은 [`LocalWorkspaceManager`]입니다.
+
+mod git;
+mod local;
+
+pub use local::{DIFF_OUTPUT_NAME, LocalWorkspaceConfig, LocalWorkspaceManager, SOURCE_LOCK};
 
 use async_trait::async_trait;
 use telos_schema::{

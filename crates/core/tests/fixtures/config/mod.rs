@@ -1,7 +1,7 @@
 //! Isolated host, project and installation state for CFG-01 through CFG-03.
 
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use telos_core::config::{FileConfigService, project_config_path, user_config_path};
 
@@ -16,11 +16,8 @@ impl Fixture {
     pub fn new() -> Self {
         let mut id = [0; 8];
         getrandom::fill(&mut id).unwrap();
-        let target = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .ancestors()
-            .nth(2)
-            .unwrap()
-            .join("target");
+        // Cargo가 시험마다 주는 대상 폴더 안의 임시 위치입니다(`CARGO_TARGET_DIR`을 따름).
+        let target = PathBuf::from(env!("CARGO_TARGET_TMPDIR"));
         fs::create_dir_all(&target).unwrap();
         let root = target.join(format!("config-{:016x}", u64::from_le_bytes(id)));
         fs::create_dir(&root).unwrap();

@@ -422,6 +422,11 @@ fn find_cycle(specs: &[TaskSpec]) -> Option<Vec<String>> {
     None
 }
 
+/// 마스터 제어용 Task입니다 (§4.1, REQ1-006).
+fn is_control_task(spec: &TaskSpec) -> bool {
+    spec.agent.role == "master"
+}
+
 impl TaskScheduler {
     pub fn new(deps: SchedulerDeps) -> Self {
         Self {
@@ -550,14 +555,23 @@ impl TaskScheduler {
 
     /// Provider·Host의 실행 자리가 찼는지입니다. 끝이 확정되지 않은 실행 의도를 모두 셉니다.
     /// 자식을 기다리는 부모의 프로세스도 살아 있으므로 수에서 빼지 않습니다 (§9.3, TASK-03).
+    /// Worker 실행 자리가 찼는지 봅니다. 마스터 제어 Turn(`role: master`)은 제어용 여유라 세지 않습니다
+    /// (§13.2, OD-34). Worker가 승인·자식을 기다리는 동안에도 마스터가 판단할 수 있어야 하기 때문입니다.
     fn at_capacity(&self, provider: &str, host_id: &str, limit: u32) -> Result<bool> {
-        let active = self
-            .store
-            .unfinished_intents()
-            .map_err(store_error)?
-            .into_iter()
-            .filter(|intent| intent.provider == provider && intent.host_id == host_id)
-            .count();
+        let mut active = 0;
+        for intent in self.store.unfinished_intents().map_err(store_error)? {
+            if intent.provider != provider || intent.host_id != host_id {
+                continue;
+            }
+            let master = self
+                .store
+                .task(&intent.task_id)
+                .map_err(store_error)?
+                .is_some_and(|task| is_control_task(&task.spec));
+            if !master {
+                active += 1;
+            }
+        }
         Ok(active >= limit.max(1) as usize)
     }
 
@@ -906,10 +920,12 @@ impl TaskScheduler {
             .authorize_run(&task.spec, &session, source.as_ref())
             .map_err(forbidden)?;
 
-        // 3번: 동시성
+        // 3번: 동시성. 마스터 제어 Turn은 Worker 자리를 쓰지 않습니다 (§13.2, OD-34).
         let provider = task.spec.agent.provider.clone();
         let host_id = task.spec.workspace.host_id.clone();
-        if self.at_capacity(&provider, &host_id, profile.limits.provider_concurrency)? {
+        if !is_control_task(&task.spec)
+            && self.at_capacity(&provider, &host_id, profile.limits.provider_concurrency)?
+        {
             if may_queue {
                 if let Some(position) = queue
                     .iter()
@@ -1176,6 +1192,11 @@ impl TaskScheduler {
             intent: intent.clone(),
         }])?;
 
+        // Core는 요청의 Core Session ID로 소유권을 확인했습니다. Adapter는 Provider의 Native Session ID로
+        // 재개·분기하므로 전달하는 문맥에서만 바꿉니다 (REQ1-006, §8.1).
+        if let Some(source) = &used_source {
+            context.session.source_session_id = Some(source.native_session_id.clone());
+        }
         match self.executor.start(&task.spec, &context, &snapshot).await {
             Ok((started, evidence)) => {
                 let mut writes = Vec::new();
@@ -2146,6 +2167,45 @@ impl Scheduler for TaskScheduler {
         }
         self.commit(writes)?;
         Ok(report)
+    }
+
+    async fn prepare_control_turn(
+        &self,
+        actor: Actor,
+        task_id: &str,
+        objective: &str,
+    ) -> Result<TaskRecord> {
+        let _gate = self.gate.lock().await;
+        if !matches!(actor, Actor::User) {
+            return Err(forbidden("only the core prepares master turns"));
+        }
+        let store = self.store.as_ref();
+        let mut work = self.work();
+        let task = work.load_task(store, task_id)?;
+        if task.spec.agent.role != "master" {
+            return Err(invalid(task_id, "only master control tasks take turns"));
+        }
+        if !matches!(
+            task.status,
+            TaskStatus::Ready | TaskStatus::Executed | TaskStatus::Failed
+        ) {
+            return Err(invalid(
+                task_id,
+                format!(
+                    "a master turn follows a finished turn, task is {:?}",
+                    task.status
+                ),
+            ));
+        }
+        work.update(task_id, |record| {
+            record.spec.revision += 1;
+            record.spec.objective = objective.to_string();
+            record.status = TaskStatus::Ready;
+            record.wait = None;
+        })?;
+        let record = work.task(task_id)?.clone();
+        self.commit(work.into_writes())?;
+        Ok(record)
     }
 
     async fn recover(&self) -> Result<RecoveryReport> {

@@ -152,6 +152,7 @@ pub fn snapshot(run_id: &str, task_id: &str) -> ContextSnapshot {
             budget_digest: "sha256:b".into(),
             validation_digest: "sha256:v".into(),
         },
+        resolved_config: None,
         issues: vec![],
         assumptions: vec![],
         capsule: None,

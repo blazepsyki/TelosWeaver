@@ -29,6 +29,41 @@ pub(super) fn private_directory(path: &Path) -> io::Result<()> {
     platform::protect(path, true)
 }
 
+/// 현재 사용자만 읽을 수 있는 파일을 임시 파일을 거쳐 씁니다 (Task MCP 자격, §9.2).
+pub(crate) fn write_private_file(
+    directory: &Path,
+    name: &str,
+    bytes: &[u8],
+) -> io::Result<PathBuf> {
+    private_directory(directory)?;
+    let path = directory.join(name);
+    if let Ok(metadata) = fs::symlink_metadata(&path)
+        && (!metadata.is_file() || metadata.file_type().is_symlink())
+    {
+        return Err(io::Error::other("credential path must be a regular file"));
+    }
+    let mut random = [0_u8; 8];
+    getrandom::fill(&mut random).map_err(|_| io::Error::other("random name failed"))?;
+    let suffix: String = random.iter().map(|b| format!("{b:02x}")).collect();
+    let temporary = directory.join(format!("{name}-{suffix}.tmp"));
+    let result = (|| {
+        use std::io::Write;
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&temporary)?;
+        platform::protect(&temporary, false)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&temporary, &path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&temporary);
+    }
+    result.map(|()| path)
+}
+
 impl Credentials {
     pub fn create(directory: &Path, project: &Path) -> io::Result<Self> {
         if !directory.is_absolute() {

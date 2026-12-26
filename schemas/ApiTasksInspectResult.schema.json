@@ -392,6 +392,16 @@
         "independent"
       ]
     },
+    "ConfigLayer": {
+      "description": "해석 순서입니다. 뒤 계층이 일반 설정을 덮어씁니다.",
+      "type": "string",
+      "enum": [
+        "product-default",
+        "user-host",
+        "project",
+        "task"
+      ]
+    },
     "ContextSnapshot": {
       "type": "object",
       "properties": {
@@ -466,6 +476,17 @@
           "items": {
             "$ref": "#/$defs/InputIssue"
           }
+        },
+        "resolvedConfig": {
+          "description": "Run이 쓴 최종 설정 항목·계층·출처입니다. `contract.configDigest`와 같은 Digest여야 합니다(§13.1, REQ1-005).\n이전 기록을 읽을 때만 비어 있을 수 있습니다.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ResolvedConfig"
+            },
+            {
+              "type": "null"
+            }
+          ]
         },
         "runId": {
           "type": "string"
@@ -901,6 +922,25 @@
         "maxCount"
       ]
     },
+    "ResolvedConfig": {
+      "description": "Run에 고정하는 최종 설정입니다. `digest`는 정렬한 항목의 SHA-256입니다.",
+      "type": "object",
+      "properties": {
+        "digest": {
+          "type": "string"
+        },
+        "settings": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ResolvedSetting"
+          }
+        }
+      },
+      "required": [
+        "settings",
+        "digest"
+      ]
+    },
     "ResolvedInput": {
       "description": "Run 시작 때 실제 Version으로 해석한 입력입니다 (§5.2 `task-output` 고정).",
       "type": "object",
@@ -929,6 +969,31 @@
       "required": [
         "name",
         "version"
+      ]
+    },
+    "ResolvedSetting": {
+      "description": "최종 설정의 항목 하나와 출처입니다 (CFG-01).",
+      "type": "object",
+      "properties": {
+        "key": {
+          "description": "예: `master.model`, `providers.codex.models`",
+          "type": "string"
+        },
+        "layer": {
+          "$ref": "#/$defs/ConfigLayer"
+        },
+        "sourcePath": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "value": true
+      },
+      "required": [
+        "key",
+        "value",
+        "layer"
       ]
     },
     "RunRecord": {

@@ -1,27 +1,30 @@
-//! Antigravity (`agy`) 실환경 시험 (PH0-AGY, PROV-01~09·FORK-POC-01·AGY-DATA-01~05·DEC-08·AGENT-05).
+//! Antigravity (`agy`) 실환경 시험 (PH0-AGY·PH1-AGY, PROV-01~09·FORK-POC-01·AGY-DATA-01~05·DEC-08·AGENT-05, P2~P5, A1~A5).
 //!
 //! 실제 CLI를 실행하고 사용자 계정의 사용량을 쓰므로 기본 실행에서 제외합니다(`#[ignore]`).
-//! 실행 조건(배정표 §6): 모델 `gemini-3.8-flash-low`, `--effort low`, 저장소 밖 일회용 폴더,
-//! 시험이 만든 세션 폴더(`brain/<session_id>`)와 대화 DB(`conversations/<session_id>.db*`)는 각 시험 끝에서 즉시 정리합니다.
+//! 실행 조건(배정표 §6, H0 D10): 가벼운 시험 모델(`TELOS_AGY_MODEL`, 기본 `gemini-4-carbon-low`), `--effort low`,
+//! 저장소 밖 일회용 폴더, 시험이 만든 대화 파일(`brain/<id>`, `conversations/<id>.db*`)과 요약 원본·색인
+//! (`jetbox_summaries_proto.pb`, `conversation_summaries.db`, `cache/last_conversations.json`)은 각 시험 끝에서 즉시 정리합니다 (H0 D15, A4).
 //!
 //! ```text
 //! cargo test -p telos-adapters --test agy_environment -- --ignored --test-threads=1 --nocapture
 //! ```
 
 use std::{
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant},
 };
 
 use futures::StreamExt;
 use telos_adapters::{
-    AdapterError, AgentAdapter, AgyAdapter, agy::AgyVsCodeListing, runtime::NativeRuntime,
+    AdapterError, AgentAdapter, AgyAdapter,
+    agy::{AgyVsCodeListing, mcp::PLUGIN_NAME},
+    runtime::NativeRuntime,
 };
 use telos_schema::{
-    FailureKind, ProcessTermination, ProviderEvent, ProviderEventKind, ProviderEventPayload,
-    RunContext, RunTermination, SessionMode, ToolOutcome, TurnStatus, capability_keys,
-    check_run_events, fixtures,
+    CapabilityState, FailureKind, ProcessTermination, ProviderEvent, ProviderEventKind,
+    ProviderEventPayload, RunContext, RunTermination, SessionMode, TaskMcpBinding, ToolOutcome,
+    TurnStatus, capability_keys, check_run_events, fixtures,
 };
 
 fn home_dir() -> PathBuf {
@@ -40,10 +43,47 @@ fn executable() -> PathBuf {
     home_dir().join(".gemini/bin").join(bin)
 }
 
+/// 설치된 CLI가 지금 보고하는 버전입니다(모델 호출 없음). 시험이 버전 문자열을 고정하지 않습니다.
+fn cli_version() -> String {
+    static VERSION: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+    VERSION
+        .get_or_init(|| {
+            let output = std::process::Command::new(executable())
+                .arg("--version")
+                .output()
+                .expect("run --version");
+            let version = String::from_utf8_lossy(&output.stdout).trim().to_owned();
+            println!("agy-cli-version: {version}");
+            version
+        })
+        .clone()
+}
+
+/// 가벼운 실환경 시험 모델입니다 (H0 D10). `TELOS_AGY_MODEL`로 바꿀 수 있습니다.
+fn test_model() -> String {
+    std::env::var("TELOS_AGY_MODEL").unwrap_or_else(|_| "gemini-4-carbon-low".into())
+}
+
 fn workdir(name: &str) -> PathBuf {
     let dir = std::env::temp_dir().join("telos-agy-env").join(name);
     std::fs::create_dir_all(&dir).unwrap();
-    dir
+    let canonical = dir.canonicalize().unwrap_or(dir);
+    match canonical.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => canonical,
+    }
+}
+
+/// Core 상태 디렉터리 역할을 하는 폴더입니다. Workspace(작업 폴더) 밖에 둡니다.
+fn state_dir(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join("telos-agy-env-state").join(name);
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let canonical = dir.canonicalize().unwrap_or(dir);
+    match canonical.to_str().and_then(|s| s.strip_prefix(r"\\?\")) {
+        Some(rest) if rest.as_bytes().get(1) == Some(&b':') => PathBuf::from(rest),
+        _ => canonical,
+    }
 }
 
 /// 확장 데이터 디렉터리(`~/.gemini/antigravity`)에 Headless CLI 인증 상태가 있는지 확인합니다.
@@ -65,17 +105,21 @@ fn extension_dir_has_cli_auth() -> bool {
 
 fn adapter(name: &str, prompt: &str, mode: Option<&str>) -> AgyAdapter {
     let host_id = fixtures::run_context(&fixtures::task_spec()).host_id;
-    let configured = AgyAdapter::configured(
+    let cwd = workdir(name);
+    let configured = AgyAdapter::with_disable_slash_commands(
         executable(),
-        "1.4.7".into(),
+        cli_version(),
         host_id,
         Arc::new(NativeRuntime),
         Duration::from_secs(2),
-        workdir(name),
+        cwd.clone(),
         prompt.into(),
-        Some("gemini-3.8-flash-low".into()),
+        Some(test_model()),
         Some("low".into()),
         mode.map(str::to_owned),
+        true,
+        vec![cwd],
+        vec![],
     );
     if extension_dir_has_cli_auth() {
         configured
@@ -91,8 +135,9 @@ fn context(run_id: &str) -> RunContext {
     context
 }
 
-/// 시험이 생성한 임시 대화 폴더(`brain/<id>`)와 대화 DB(`conversations/<id>.db*`)만 정리합니다.
-/// 기존 사용자 대화는 건드리지 않습니다 (Spec §7.5, INTEGRATION 증거 §8.4).
+/// 시험이 생성한 임시 대화 파일(`brain/<id>`, `conversations/<id>.db*`)과 요약 원본·색인
+/// (`jetbox_summaries_proto.pb`, `conversation_summaries.db`, `cache/last_conversations.json`)에서
+/// 해당 `session_id` 항목만 정리합니다 (H0 D15, A4). 기존 사용자 대화는 절대 건드리지 않습니다.
 fn cleanup_session(session_id: &str) {
     if session_id.is_empty() || session_id.contains(['/', '\\', '.']) {
         return;
@@ -114,7 +159,107 @@ fn cleanup_session(session_id: &str) {
             }
         }
     }
-    println!("agy-cleanup: {session_id} removed={removed:?}");
+    let summary_cleaned = cleanup_session_from_summaries(&home, session_id);
+    println!("agy-cleanup: {session_id} removed={removed:?} summaries={summary_cleaned}");
+}
+
+/// `jetbox_summaries_proto.pb`·`conversation_summaries.db`·`cache/last_conversations.json`에서
+/// 지정한 `session_id` 한 건만 제거합니다 (H0 D15, A4). 다른 대화 항목은 원래 바이트 그대로 보존합니다.
+fn cleanup_session_from_summaries(home: &Path, session_id: &str) -> String {
+    let script = r#"
+import json, os, pathlib, sqlite3, sys
+
+def varint(b, i):
+    r = s = 0
+    while True:
+        x = b[i]; i += 1; r |= (x & 0x7F) << s; s += 7
+        if x < 0x80: return r, i
+
+def fields(b):
+    i = 0
+    while i < len(b):
+        start = i
+        key, i = varint(b, i); fn, wt = key >> 3, key & 7
+        if wt == 0: v, i = varint(b, i)
+        elif wt == 1: v = b[i:i+8]; i += 8
+        elif wt == 2:
+            n, i = varint(b, i); v = b[i:i+n]; i += n
+        elif wt == 5: v = b[i:i+4]; i += 4
+        else: raise ValueError(f"wire type {wt} at {start}")
+        yield fn, wt, v, b[start:i]
+
+g = pathlib.Path(sys.argv[1]) / ".gemini"
+target = sys.argv[2]
+report = []
+for d in ("antigravity", "antigravity-cli"):
+    base = g / d
+    pb = base / "jetbox_summaries_proto.pb"
+    db = base / "conversation_summaries.db"
+    lc = base / "cache" / "last_conversations.json"
+    pb_dropped = db_dropped = lc_dropped = 0
+    if pb.exists():
+        raw_bytes = pb.read_bytes()
+        keep = []
+        for fn, wt, v, raw in fields(raw_bytes):
+            cid = next((x.decode("utf-8", "ignore") for f, w, x, _ in fields(v) if f == 1), None)
+            if cid == target:
+                pb_dropped += 1
+            else:
+                keep.append(raw)
+        if pb_dropped:
+            tmp = pb.with_suffix(".pb.telos-tmp")
+            tmp.write_bytes(b"".join(keep))
+            os.replace(tmp, pb)
+    if lc.exists():
+        lcj = json.loads(lc.read_text(encoding="utf-8"))
+        drop_keys = [k for k, v in lcj.items() if v == target]
+        if drop_keys:
+            for k in drop_keys:
+                del lcj[k]
+            lc_dropped = len(drop_keys)
+            tmp = lc.with_suffix(".json.telos-tmp")
+            tmp.write_text(json.dumps(lcj), encoding="utf-8")
+            os.replace(tmp, lc)
+    if db.exists():
+        con = sqlite3.connect(str(db), timeout=10)
+        tables = {r[0] for r in con.execute("SELECT name FROM sqlite_master")}
+        with con:
+            if "conversation_summaries" in tables:
+                db_dropped = con.execute(
+                    "DELETE FROM conversation_summaries WHERE conversation_id = ?",
+                    (target,),
+                ).rowcount
+            if "conversations_fts" in tables:
+                con.execute(
+                    "DELETE FROM conversations_fts WHERE conversation_id = ?",
+                    (target,),
+                )
+        con.close()
+    if pb_dropped or db_dropped or lc_dropped:
+        report.append(f"{d}(pb={pb_dropped},db={db_dropped},lc={lc_dropped})")
+print(",".join(report) if report else "none")
+"#;
+    let python_bins = if cfg!(windows) {
+        ["python", "python3"]
+    } else {
+        ["python3", "python"]
+    };
+    for bin in python_bins {
+        if let Ok(output) = std::process::Command::new(bin)
+            .args([
+                "-B",
+                "-c",
+                script,
+                home.to_str().expect("utf-8 home path"),
+                session_id,
+            ])
+            .output()
+            && output.status.success()
+        {
+            return String::from_utf8_lossy(&output.stdout).trim().to_owned();
+        }
+    }
+    "python-unavailable".into()
 }
 
 async fn run(adapter: &AgyAdapter, context: &RunContext) -> Vec<ProviderEvent> {
@@ -249,17 +394,21 @@ async fn env_completed_run_and_data_dir_comparison() {
 
     // 1. 확장 공유 디렉터리 (--app_data_dir=antigravity)
     let host_id = fixtures::run_context(&fixtures::task_spec()).host_id;
-    let shared_adapter = AgyAdapter::configured(
+    let shared_cwd = workdir("completed-shared");
+    let shared_adapter = AgyAdapter::with_disable_slash_commands(
         executable(),
-        "1.4.7".into(),
+        cli_version(),
         host_id,
         Arc::new(NativeRuntime),
         Duration::from_secs(2),
-        workdir("completed-shared"),
+        shared_cwd.clone(),
         "Reply with only the token AGY_PONG and do not call tools.".into(),
-        Some("gemini-3.8-flash-low".into()),
+        Some(test_model()),
         Some("low".into()),
-        Some("plan".into()),
+        None,
+        true,
+        vec![shared_cwd],
+        vec![],
     );
     let shared_events = run(&shared_adapter, &context("env-completed-shared")).await;
     assert_eq!(
@@ -310,7 +459,7 @@ async fn env_completed_run_and_data_dir_comparison() {
     let default_adapter = adapter(
         "completed-default",
         "Reply with only the token CLI_PONG and do not call tools.",
-        Some("plan"),
+        None,
     )
     .with_default_cli_data_dir();
     let default_events = run(&default_adapter, &context("env-completed-default")).await;
@@ -359,13 +508,13 @@ async fn env_workspace_file_write() {
     let host_id = fixtures::run_context(&fixtures::task_spec()).host_id;
     let configured = AgyAdapter::with_disable_slash_commands(
         executable(),
-        "1.4.7".into(),
+        cli_version(),
         host_id,
         Arc::new(NativeRuntime),
         Duration::from_secs(2),
         cwd.clone(),
         "Create a file named result-agy.txt in the current working directory whose entire content is: pong. Do not run shell commands. Then reply done.".into(),
-        Some("gemini-3.8-flash-low".into()),
+        Some(test_model()),
         Some("low".into()),
         Some("accept-edits".into()),
         true,
@@ -409,15 +558,38 @@ async fn env_workspace_file_write() {
     assert_eq!(content.trim(), "pong");
 }
 
-/// PROV-07: Headless 기본 권한(`request-review`)에서 명령 실행 도구는 소프트 거부되고 `ToolDenied`로 기록됩니다.
+/// PROV-07: 시작 전 세션 한정 거부 규칙(`--settings '{"permissions":{"deny":["command(*)"]}}'`)으로
+/// 금지한 `run_command`는 실행되지 않고 `ToolOutcome::Denied`로 기록됩니다.
+///
+/// 참고(`agy` 1.6.4 관찰): 1.4.7과 달리 1.6.4의 기본 `request-review`는 `--settings` 거부 규칙이 없으면
+/// Sandbox 안의 `run_command`를 자동 거부하지 않고 실행합니다. 따라서 1.6.4에서 정책 거부를 집행하려면
+/// 시작 전 `--settings`의 `permissions.deny` 규칙을 명시해야 합니다.
 #[tokio::test]
 #[ignore = "runs the real Antigravity CLI"]
 async fn env_tool_denied() {
-    let adapter = adapter(
-        "denied",
-        "Call run_command to execute 'whoami' and do nothing else.",
+    let host_id = fixtures::run_context(&fixtures::task_spec()).host_id;
+    let cwd = workdir("denied");
+    let deny_settings = r#"{"permissions":{"deny":["command(*)"]}}"#;
+    let configured = AgyAdapter::with_disable_slash_commands(
+        executable(),
+        cli_version(),
+        host_id,
+        Arc::new(NativeRuntime),
+        Duration::from_secs(2),
+        cwd.clone(),
+        "Call run_command with CommandLine set to whoami (no quotes) and do nothing else.".into(),
+        Some(test_model()),
+        Some("low".into()),
         None,
+        true,
+        vec![cwd],
+        vec!["--settings".into(), deny_settings.into()],
     );
+    let adapter = if extension_dir_has_cli_auth() {
+        configured
+    } else {
+        configured.with_default_cli_data_dir()
+    };
     let events = run(&adapter, &context("env-denied")).await;
     if let Some(id) = session_id(&events) {
         cleanup_session(&id);
@@ -428,8 +600,12 @@ async fn env_tool_denied() {
         matches!(item, ProviderEventPayload::ToolCompleted(t)
             if t.name == "run_command" && t.outcome == ToolOutcome::Denied)
     });
+    let succeeded = p.iter().any(|item| {
+        matches!(item, ProviderEventPayload::ToolCompleted(t)
+            if t.name == "run_command" && t.outcome == ToolOutcome::Succeeded)
+    });
     assert!(denied, "run_command must be reported as denied");
-    assert_eq!(turn_status(&events), Some(TurnStatus::Failed));
+    assert!(!succeeded, "denied run_command must never succeed");
 }
 
 /// PROV-06: 존재하지 않는 모델 지정은 Configuration 오류와 실패한 Turn으로 끝납니다.
@@ -439,7 +615,7 @@ async fn env_invalid_model_fails() {
     let host_id = fixtures::run_context(&fixtures::task_spec()).host_id;
     let configured = AgyAdapter::configured(
         executable(),
-        "1.4.7".into(),
+        cli_version(),
         host_id,
         Arc::new(NativeRuntime),
         Duration::from_secs(2),
@@ -447,7 +623,7 @@ async fn env_invalid_model_fails() {
         "hi".into(),
         Some("no-such-model-xyz".into()),
         Some("low".into()),
-        Some("plan".into()),
+        None,
     );
     let adapter = if extension_dir_has_cli_auth() {
         configured
@@ -473,7 +649,7 @@ async fn env_cancel_terminates_process_tree() {
     let adapter = adapter(
         "cancel",
         "Write the numbers from 1 to 400, one per line, with no other text and no tools.",
-        Some("plan"),
+        None,
     );
     let context = context("env-cancel");
     adapter
@@ -520,7 +696,7 @@ async fn env_resume_and_fork_rejection() {
     let base = adapter(
         "resume",
         "Remember this codeword: birch-42. Reply only: ok",
-        Some("plan"),
+        None,
     );
     let first = run(&base, &context("env-resume-base")).await;
     let parent = session_id(&first).expect("session id");
@@ -532,7 +708,7 @@ async fn env_resume_and_fork_rejection() {
     let ask = adapter(
         "resume",
         "What was the codeword? Reply only the codeword.",
-        Some("plan"),
+        None,
     );
     let resumed = run(&ask, &resume_ctx).await;
     let resumed_id = session_id(&resumed);
@@ -603,6 +779,7 @@ print(json.dumps(dict(row) if row else None))
     for bin in python_bins {
         if let Ok(output) = std::process::Command::new(bin)
             .args([
+                "-B",
                 "-c",
                 script,
                 db_path.to_str().expect("utf-8 db path"),
@@ -636,15 +813,15 @@ async fn env_vscode_listing_summaries_and_workspace_filter() {
     // 1. Listed (--app_data_dir=antigravity) + --add-dir <listed_cwd>
     let listed_adapter = AgyAdapter::with_disable_slash_commands(
         executable(),
-        "1.4.7".into(),
+        cli_version(),
         host_id.clone(),
         Arc::new(NativeRuntime),
         Duration::from_secs(2),
         listed_cwd.clone(),
         "Reply with only the token LISTED_OK and do not call tools.".into(),
-        Some("gemini-3.8-flash-low".into()),
+        Some(test_model()),
         Some("low".into()),
-        Some("plan".into()),
+        None,
         true,
         vec![listed_cwd.clone()],
         vec![],
@@ -695,15 +872,15 @@ async fn env_vscode_listing_summaries_and_workspace_filter() {
         resume_ctx.session.source_session_id = Some(listed_id.clone());
         let resumed_adapter = AgyAdapter::with_disable_slash_commands(
             executable(),
-            "1.4.7".into(),
+            cli_version(),
             host_id.clone(),
             Arc::new(NativeRuntime),
             Duration::from_secs(2),
             listed_cwd.clone(),
             "Reply with only the token RESUMED_OK and do not call tools.".into(),
-            Some("gemini-3.8-flash-low".into()),
+            Some(test_model()),
             Some("low".into()),
-            Some("plan".into()),
+            None,
             true,
             vec![listed_cwd.clone()],
             vec![],
@@ -718,8 +895,12 @@ async fn env_vscode_listing_summaries_and_workspace_filter() {
         cleanup_session(&listed_id);
         let residual_after_cleanup = query_conversation_summary("antigravity", &listed_id);
         println!(
-            "listed summary in antigravity after brain/conversations file cleanup: {}",
+            "listed summary in antigravity after full cleanup (A4): {}",
             residual_after_cleanup.is_some()
+        );
+        assert!(
+            residual_after_cleanup.is_none(),
+            "A4 cleanup must remove summary row from conversation_summaries.db"
         );
 
         assert_eq!(
@@ -745,15 +926,15 @@ async fn env_vscode_listing_summaries_and_workspace_filter() {
     let hidden_uri_fragment = hidden_cwd.to_string_lossy().replace('\\', "/");
     let hidden_adapter = AgyAdapter::with_disable_slash_commands(
         executable(),
-        "1.4.7".into(),
+        cli_version(),
         host_id,
         Arc::new(NativeRuntime),
         Duration::from_secs(2),
         hidden_cwd.clone(),
         "Reply with only the token HIDDEN_OK and do not call tools.".into(),
-        Some("gemini-3.8-flash-low".into()),
+        Some(test_model()),
         Some("low".into()),
-        Some("plan".into()),
+        None,
         true,
         vec![hidden_cwd.clone()],
         vec![],
@@ -787,8 +968,12 @@ async fn env_vscode_listing_summaries_and_workspace_filter() {
     cleanup_session(&hidden_id);
     let hidden_residual_after_cleanup = query_conversation_summary("antigravity-cli", &hidden_id);
     println!(
-        "hidden summary in antigravity-cli after brain/conversations file cleanup: {}",
+        "hidden summary in antigravity-cli after full cleanup (A4): {}",
         hidden_residual_after_cleanup.is_some()
+    );
+    assert!(
+        hidden_residual_after_cleanup.is_none(),
+        "A4 cleanup must remove hidden summary row from conversation_summaries.db"
     );
 
     assert_eq!(
@@ -823,5 +1008,484 @@ async fn env_vscode_listing_summaries_and_workspace_filter() {
             .as_str()
             .unwrap_or_default()
             .contains(&hidden_uri_fragment)
+    );
+}
+
+// --- PH1-AGY: P2·P3·A2 사전 점검과 판정 기준 ---
+
+fn brain_entry_count() -> usize {
+    let home = home_dir();
+    ["antigravity", "antigravity-cli"]
+        .into_iter()
+        .map(|d| {
+            std::fs::read_dir(home.join(".gemini").join(d).join("brain"))
+                .map(|entries| entries.count())
+                .unwrap_or(0)
+        })
+        .sum()
+}
+
+/// P2·P3·A2: 사전 점검은 모델을 호출하지 않고 대화 파일도 만들지 않으며, `detect`는 증거와 사전 점검으로 판정합니다.
+#[tokio::test]
+#[ignore = "runs the real Antigravity CLI without a model call"]
+async fn env_preflight_passes_and_capabilities_follow_the_evidence() {
+    let host_id = fixtures::run_context(&fixtures::task_spec()).host_id;
+    let adapter = adapter("preflight", "unused", None);
+    let before = brain_entry_count();
+    let started = Instant::now();
+    let report = adapter.preflight(&host_id).await.unwrap();
+    println!(
+        "preflight: {:?}, {} checks",
+        started.elapsed(),
+        report.results.len()
+    );
+    for result in &report.results {
+        println!("  {} {:?} {:?}", result.passed, result.check, result.detail);
+    }
+    assert_eq!(report.cli_version, cli_version());
+    assert!(report.passed(), "every option the adapter uses is accepted");
+    let after = brain_entry_count();
+    println!("brain-entries: before={before} after={after}");
+    assert_eq!(after, before, "preflight must not create any conversation");
+
+    let caps = adapter.detect(&host_id).await.unwrap();
+    let mut names: Vec<_> = caps.keys().collect();
+    names.sort();
+    for name in names {
+        let cap = &caps[name];
+        println!(
+            "  {name}: {:?} {:?} {:?}",
+            cap.state, cap.evidence_level, cap.reason
+        );
+    }
+    assert_eq!(
+        caps[capability_keys::SEND_INPUT].state,
+        CapabilityState::Unsupported
+    );
+    assert_eq!(
+        caps[capability_keys::ANSWER_APPROVAL].state,
+        CapabilityState::Unsupported
+    );
+    assert_eq!(
+        caps[capability_keys::NATIVE_FORK].state,
+        CapabilityState::Unsupported
+    );
+    // 같은 major.minor 증거가 있으면 사전 점검 통과로 `supported`입니다 (H0 D14, A2).
+    let version = cli_version();
+    let with_current_line = adapter.with_evidence(
+        [
+            capability_keys::MANAGED_RUN,
+            capability_keys::EVENT_STREAM,
+            capability_keys::CANCEL,
+            capability_keys::NATIVE_RESUME,
+            capability_keys::VSCODE_LISTING,
+        ]
+        .into_iter()
+        .map(|key| telos_schema::CapabilityEvidence {
+            key: key.into(),
+            provider: "agy".into(),
+            host_id: host_id.clone(),
+            platform: telos_adapters::agy::preflight::host_platform(),
+            cli_version: format!(
+                "{}.{}.0",
+                telos_schema::major_minor(&version).unwrap().0,
+                telos_schema::major_minor(&version).unwrap().1
+            ),
+            extension_version: None,
+            test: "env_preflight_same_minor_check".into(),
+            passed: true,
+            checked_at: "2026-12-27T00:00:00Z".into(),
+            evidence_ref: "test".into(),
+        }),
+    );
+    let judged = with_current_line.detect(&host_id).await.unwrap();
+    for key in [
+        capability_keys::MANAGED_RUN,
+        capability_keys::EVENT_STREAM,
+        capability_keys::CANCEL,
+        capability_keys::NATIVE_RESUME,
+        capability_keys::VSCODE_LISTING,
+    ] {
+        assert_eq!(judged[key].state, CapabilityState::Supported, "{key}");
+    }
+}
+
+// --- PH1-AGY: P4·A1 Task MCP Run 단위 주입 ---
+
+/// 사용자 전역 설정 파일 4종의 원본 바이트입니다. 내용 출력 없이 전후 일치만 확인합니다 (A1).
+fn user_global_settings_snapshot() -> Vec<(String, Option<Vec<u8>>)> {
+    let home = home_dir();
+    [
+        ".gemini/settings.json",
+        ".gemini/config/mcp_config.json",
+        ".gemini/antigravity-cli/settings.json",
+        ".gemini/antigravity/settings.json",
+    ]
+    .into_iter()
+    .map(|rel| (rel.to_owned(), std::fs::read(home.join(rel)).ok()))
+    .collect()
+}
+
+fn user_global_settings_mention(needle: &str) -> bool {
+    let home = home_dir();
+    [
+        ".gemini/settings.json",
+        ".gemini/config/mcp_config.json",
+        ".gemini/antigravity-cli/settings.json",
+        ".gemini/antigravity/settings.json",
+    ]
+    .iter()
+    .any(|rel| std::fs::read_to_string(home.join(rel)).is_ok_and(|text| text.contains(needle)))
+}
+
+/// 시험용 stdio MCP 서버(`fixtures/agy/task_mcp_server.rs`)를 빌드합니다.
+fn build_task_mcp_server(dir: &Path) -> PathBuf {
+    let source = dir.join("task_mcp_server.rs");
+    std::fs::write(&source, include_str!("fixtures/agy/task_mcp_server.rs")).unwrap();
+    let binary = dir.join(if cfg!(windows) {
+        "task_mcp_server.exe"
+    } else {
+        "task_mcp_server"
+    });
+    let status = std::process::Command::new("rustc")
+        .args(["--edition", "2024", "-O", "-o"])
+        .arg(&binary)
+        .arg(&source)
+        .current_dir(dir)
+        .status()
+        .expect("rustc is available");
+    assert!(status.success(), "fixture MCP server builds");
+    binary
+}
+
+const TASK_MCP_SERVER: &str = "telosweaver-ph1-probe";
+const TASK_MCP_REPLY: &str = "PROBE_OK_PH1_AGY";
+const TASK_MCP_SECRET: &str = "SECRET-CREDENTIAL-AGY-9f2a1b";
+
+/// P4·A1: `taskMcp`가 있는 Run에서만 Worker가 주입한 서버의 도구를 호출합니다.
+/// 사용자 전역 설정(`~/.gemini/**`)은 바뀌지 않고, 기존 `.agents/` 사용자 파일은 보존되며,
+/// 자격 원문은 이벤트·대화 파일에 남지 않고, Run 종료 뒤 자기 플러그인 폴더가 지워집니다.
+#[tokio::test]
+#[ignore = "runs the real Antigravity CLI"]
+async fn env_task_mcp_tool_is_called_only_in_the_injected_run() {
+    let state = state_dir("task-mcp");
+    let server = build_task_mcp_server(&state);
+    let log = state.join("calls.log");
+    let credential = state.join("run-credential");
+    std::fs::write(&credential, TASK_MCP_SECRET).unwrap();
+    let binding = TaskMcpBinding {
+        server_name: TASK_MCP_SERVER.into(),
+        command: server.display().to_string(),
+        args: vec![
+            "--reply".into(),
+            TASK_MCP_REPLY.into(),
+            "--log".into(),
+            log.display().to_string(),
+        ],
+        credential_file: credential.display().to_string(),
+    };
+
+    let ws = workdir("task-mcp");
+    let _ = std::fs::remove_dir_all(ws.join(".agents"));
+    // 이미 `.agents/`가 있는 Workspace에서 사용자 파일이 보존되는지도 함께 확인합니다 (A1).
+    let user_note = ws.join(".agents/user-note.txt");
+    std::fs::create_dir_all(user_note.parent().unwrap()).unwrap();
+    std::fs::write(&user_note, "preserve-this-user-file").unwrap();
+
+    let prompt = "If an MCP tool named telos_probe is available, call it once and reply with ONLY the exact text it returns. If no such tool is available, reply with ONLY: NO-TOOL";
+    let calls = || {
+        std::fs::read_to_string(&log)
+            .unwrap_or_default()
+            .lines()
+            .filter(|line| line.starts_with("call "))
+            .map(str::to_owned)
+            .collect::<Vec<_>>()
+    };
+    let expected_server = format!("{PLUGIN_NAME}_{TASK_MCP_SERVER}");
+    let expected_tool = format!("mcp({expected_server}/telos_probe)");
+    let before_settings = user_global_settings_snapshot();
+
+    let mut injected = context("env-task-mcp");
+    injected.task_mcp = Some(binding);
+    let events = run(&adapter("task-mcp", prompt, None), &injected).await;
+    let injected_id = session_id(&events);
+
+    let plain = run(
+        &adapter("task-mcp", prompt, None),
+        &context("env-task-mcp-none"),
+    )
+    .await;
+    let plain_id = session_id(&plain);
+
+    // 정리 전 확인 항목을 모으고 시험 대화·캐시를 정리합니다.
+    let plugin_exists_after = ws.join(".agents/plugins").join(PLUGIN_NAME).exists();
+    let user_note_after = std::fs::read_to_string(&user_note).ok();
+    let after_settings = user_global_settings_snapshot();
+    let settings_mentioned = user_global_settings_mention(TASK_MCP_SERVER);
+
+    if let Some(id) = &injected_id {
+        cleanup_session(id);
+    }
+    if let Some(id) = &plain_id {
+        cleanup_session(id);
+    }
+    // 시험용 MCP Schema 캐시 폴더만 정리합니다 (H0 D5).
+    for dir_name in ["antigravity", "antigravity-cli"] {
+        let cache_dir = home_dir()
+            .join(".gemini")
+            .join(dir_name)
+            .join("mcp")
+            .join(&expected_server);
+        if cache_dir.exists() {
+            let _ = std::fs::remove_dir_all(&cache_dir);
+        }
+    }
+    let _ = std::fs::remove_dir_all(ws.join(".agents"));
+
+    assert_eq!(check_run_events(&events), Ok(RunTermination::ProcessExited));
+    assert_eq!(turn_status(&events), Some(TurnStatus::Completed));
+    assert!(payloads(&events).iter().any(|p| matches!(
+        p,
+        ProviderEventPayload::ToolCompleted(t)
+            if t.name == expected_tool && t.outcome == ToolOutcome::Succeeded
+    )));
+    assert!(text(&events).contains(TASK_MCP_REPLY));
+
+    let recorded = calls();
+    println!("task-mcp-calls: {recorded:?}");
+    assert_eq!(recorded.len(), 1);
+    assert!(recorded[0].contains("tool=\"telos_probe\""));
+    assert!(recorded[0].contains("credential_env=set credential_readable=true"));
+
+    // Run 종료 뒤 자기 플러그인 폴더는 지워졌고 기존 `.agents/user-note.txt`는 보존되었습니다.
+    assert!(!plugin_exists_after);
+    assert_eq!(user_note_after.as_deref(), Some("preserve-this-user-file"));
+    assert_eq!(
+        std::fs::read_to_string(&credential).unwrap(),
+        TASK_MCP_SECRET
+    );
+    // 자격 원문은 이벤트에 들어가지 않습니다.
+    let wire = serde_json::to_string(&events).unwrap();
+    assert!(!wire.contains(TASK_MCP_SECRET));
+
+    // `taskMcp`가 없는 Run에는 그 도구가 없고 서버도 다시 뜨지 않습니다.
+    assert_eq!(check_run_events(&plain), Ok(RunTermination::ProcessExited));
+    assert!(text(&plain).contains("NO-TOOL"));
+    assert_eq!(calls().len(), 1, "the server was not started again");
+
+    // 사용자 전역 설정 파일 4종은 바이트 단위로 변하지 않았습니다 (A1).
+    assert_eq!(
+        after_settings, before_settings,
+        "user ~/.gemini settings changed"
+    );
+    assert!(!settings_mentioned);
+    let total_bytes: usize = before_settings
+        .iter()
+        .filter_map(|(_, b)| b.as_ref().map(Vec::len))
+        .sum();
+    println!("user-global-settings: unchanged ({total_bytes} bytes compared across 4 files)");
+}
+
+// --- PH1-AGY: P5 Capsule 입력 ---
+
+/// P5·SB-11: `capsule` Run은 새 세션으로 시작해 본문을 전달하고 이전 대화는 쓰지 않으며,
+/// `capsuleVersionId`가 없으면 실행 전에 거부합니다 (REQ1-003).
+#[tokio::test]
+#[ignore = "runs the real Antigravity CLI"]
+async fn env_capsule_is_a_new_session_without_the_previous_conversation() {
+    let base = adapter(
+        "capsule",
+        "Remember this codeword: birch-63. Reply only: ok",
+        None,
+    );
+    let first = run(&base, &context("env-capsule-base")).await;
+    let previous = session_id(&first).expect("previous session id");
+
+    // `capsuleVersionId`가 없으면 프로세스를 띄우기 전에 거부합니다.
+    let mut missing_ver = context("env-capsule-missing-ver");
+    missing_ver.session.mode = SessionMode::Capsule;
+    missing_ver.session.source_session_id = Some(previous.clone());
+    missing_ver.session.capsule_version_id = None;
+    let missing_result = base.start_run(&fixtures::task_spec(), &missing_ver).await;
+
+    let capsule = adapter(
+        "capsule",
+        "Context capsule handed over from an earlier session:\n- Goal: answer the question below.\n- Decision: the project color is teal.\n\nQuestion: reply with the project color on the first line. On the second line write the codeword from our earlier conversation if you have one in this conversation; otherwise write NO-CODEWORD. Do not use any tools.",
+        None,
+    );
+    let mut cap_ctx = context("env-capsule");
+    cap_ctx.session.mode = SessionMode::Capsule;
+    cap_ctx.session.source_session_id = Some(previous.clone());
+    cap_ctx.session.capsule_version_id = Some("capv-env-1".into());
+    let events = run(&capsule, &cap_ctx).await;
+    let new_id = session_id(&events);
+
+    cleanup_session(&previous);
+    if let Some(id) = &new_id {
+        cleanup_session(id);
+    }
+
+    assert!(matches!(
+        missing_result,
+        Err(AdapterError::Failure {
+            kind: FailureKind::Configuration,
+            ..
+        })
+    ));
+    assert_eq!(check_run_events(&events), Ok(RunTermination::ProcessExited));
+    assert_eq!(turn_status(&events), Some(TurnStatus::Completed));
+    let answer = text(&events);
+    println!("capsule: previous={previous} new={new_id:?}");
+    assert_ne!(new_id.as_deref(), Some(previous.as_str()));
+    assert!(answer.to_lowercase().contains("teal"));
+    assert!(answer.contains("NO-CODEWORD") && !answer.contains("birch-63"));
+}
+
+// --- PH1-AGY: A3 진행 중 조정 검토 (SB-06) ---
+
+/// A3·SB-06: 진행 중인 Turn 동안 stdin에 두 번째 NDJSON 메시지를 보내면 같은 Turn에 들어가지 않고
+/// 별도 Turn(`result` 2개)으로 실행됩니다. 또한 Adapter의 `send_input`은 Run을 건드리지 않고 거부됩니다.
+#[tokio::test]
+#[ignore = "runs the real Antigravity CLI"]
+async fn env_mid_turn_message_starts_a_new_turn_and_send_input_is_rejected() {
+    use serde_json::{Value, json};
+    use std::io::{BufRead, BufReader, Write};
+
+    // 1. CLI 직접 실험: 첫 Turn이 진행되는 동안(`init` 직후) 두 번째 메시지를 전송
+    let cwd = workdir("mid-turn");
+    let mut cmd = std::process::Command::new(executable());
+    if extension_dir_has_cli_auth() {
+        cmd.arg("--app_data_dir=antigravity");
+    }
+    let mut child = cmd
+        .args([
+            "--input-format",
+            "stream-json",
+            "--output-format",
+            "stream-json",
+            "--model",
+            &test_model(),
+            "--effort",
+            "low",
+            "--disable-slash-commands",
+        ])
+        .arg("--add-dir")
+        .arg(&cwd)
+        .current_dir(&cwd)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .expect("spawn agy");
+
+    let mut stdin = Some(child.stdin.take().unwrap());
+    writeln!(
+        stdin.as_mut().unwrap(),
+        "{}",
+        json!({"event": "user", "message": {"role": "user", "content": "Write the numbers from 1 to 60 separated by spaces on one line, no tools."}})
+    )
+    .unwrap();
+    stdin.as_mut().unwrap().flush().unwrap();
+
+    let mut sent = false;
+    let mut result_count = 0usize;
+    let mut mid_id = String::new();
+    for line in BufReader::new(child.stdout.take().unwrap()).lines() {
+        let line = line.unwrap();
+        if line.trim().is_empty() {
+            continue;
+        }
+        let ev: Value = serde_json::from_str(&line).unwrap();
+        if mid_id.is_empty()
+            && let Some(id) = ev["conversation_id"].as_str()
+        {
+            mid_id = id.to_owned();
+        }
+        if !sent && ev["event"] == "init" {
+            sent = true;
+            let pipe = stdin.as_mut().unwrap();
+            writeln!(
+                pipe,
+                "{}",
+                json!({"event": "user", "message": {"role": "user", "content": "Reply with only: ZETA-9"}})
+            )
+            .unwrap();
+            pipe.flush().unwrap();
+            stdin = None;
+        }
+        if ev["event"] == "result" {
+            result_count += 1;
+        }
+    }
+    let status = child.wait().unwrap();
+    println!("agy-session: {mid_id} mid-turn-results={result_count} status={status}");
+    if !mid_id.is_empty() {
+        cleanup_session(&mid_id);
+    }
+    assert!(sent);
+    assert_eq!(
+        result_count, 2,
+        "stream-json runs each stdin line as a separate turn"
+    );
+
+    // 2. Adapter의 `send_input`은 실행 중에도 Run을 건드리지 않고 거부됩니다.
+    let run_adapter = adapter("send-input", "Reply with only: pong", None);
+    let ctx = context("env-send-input");
+    run_adapter
+        .start_run(&fixtures::task_spec(), &ctx)
+        .await
+        .unwrap();
+    let reject = run_adapter
+        .send_input(&ctx.run_id, "in-1", "also say ping")
+        .await;
+    let events: Vec<_> = tokio::time::timeout(
+        Duration::from_secs(180),
+        run_adapter
+            .events(&ctx.run_id, 0)
+            .map(Result::unwrap)
+            .collect(),
+    )
+    .await
+    .expect("run finishes");
+    report(&events);
+    if let Some(id) = session_id(&events) {
+        cleanup_session(&id);
+    }
+    assert!(matches!(
+        reject,
+        Err(AdapterError::UnsupportedCapability { capability, .. }) if capability == capability_keys::SEND_INPUT
+    ));
+    assert_eq!(check_run_events(&events), Ok(RunTermination::ProcessExited));
+    assert_eq!(turn_status(&events), Some(TurnStatus::Completed));
+    assert!(!text(&events).to_lowercase().contains("ping"));
+}
+
+// --- PH1-AGY: A5 미지원 재확인 (SB-01) ---
+
+/// A5·SB-01: 현재 CLI 버전에서도 Headless print 모드가 `/fork`를 거부함을 모델 호출 없이 확인합니다.
+#[test]
+#[ignore = "runs the real Antigravity CLI without a model call"]
+fn env_fork_is_still_rejected_in_print_mode() {
+    let mut cmd = std::process::Command::new(executable());
+    if extension_dir_has_cli_auth() {
+        cmd.arg("--app_data_dir=antigravity");
+    }
+    let output = cmd
+        .args(["-p", "/fork", "--output-format", "stream-json"])
+        .current_dir(workdir("fork-check"))
+        .stdin(std::process::Stdio::null())
+        .output()
+        .expect("run agy -p /fork");
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    println!(
+        "fork-check: status={} stdout={stdout} stderr={stderr}",
+        output.status
+    );
+    assert!(!output.status.success());
+    assert!(
+        stdout.contains("not available in print mode")
+            || stderr.contains("not available in print mode"),
+        "expected print-mode /fork rejection"
     );
 }

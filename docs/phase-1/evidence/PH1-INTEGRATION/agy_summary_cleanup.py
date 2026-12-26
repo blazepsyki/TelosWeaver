@@ -17,7 +17,9 @@ def is_test(cid, text):
     return not has_files(cid) and (b"default-cli-project" in text or b"telos-" in text)
 for d in ("antigravity", "antigravity-cli"):
     base = os.path.join(g, d)
-    pb = os.path.join(base, "jetbox_summaries_proto.pb"); b = open(pb, "rb").read()
+    pb = os.path.join(base, "jetbox_summaries_proto.pb")
+    if not os.path.exists(pb): print(f"== {d}: no summary source, skipped"); continue
+    b = open(pb, "rb").read()
     c = sqlite3.connect(os.path.join(base, "conversation_summaries.db"), timeout=10)
     dbrows = {r[0]: (r[1] + " " + r[2]).encode() for r in c.execute("select conversation_id, project_id, workspace_uris from conversation_summaries")}
     keep, drop = [], set()

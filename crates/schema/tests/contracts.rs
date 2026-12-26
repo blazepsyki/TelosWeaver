@@ -67,6 +67,33 @@ fn invalid_run_event_sequences_are_rejected() {
 }
 
 #[test]
+fn incremental_checker_matches_the_whole_run_check_and_keeps_state_on_rejection() {
+    for events in [
+        fixtures::completed_run_events("run-1"),
+        fixtures::cancelled_run_events("run-1"),
+    ] {
+        let mut checker = RunEventChecker::default();
+        assert_eq!(checker.finish(), Err(RunEventViolation::Empty));
+        for (i, event) in events.iter().enumerate() {
+            checker.push(event).unwrap();
+            assert_eq!(checker.finish(), check_run_events(&events[..=i]));
+        }
+    }
+    for (description, events) in fixtures::invalid_run_event_sequences("run-1") {
+        let mut checker = RunEventChecker::default();
+        let rejected = events.iter().position(|e| checker.push(e).is_err());
+        assert!(
+            rejected.is_some() || checker.finish().is_err(),
+            "accepted invalid sequence: {description}"
+        );
+        if let Some(index) = rejected {
+            // 거부한 이벤트는 상태에 들어가지 않습니다.
+            assert_eq!(checker.len(), index, "{description}");
+        }
+    }
+}
+
+#[test]
 fn unknown_usage_is_omitted_not_zero() {
     let usage = ProviderEventPayload::Usage(UsagePayload {
         scope: UsageScope::Cumulative,

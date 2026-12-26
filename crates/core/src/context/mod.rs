@@ -1,8 +1,17 @@
-//! 문맥 구성 (Spec §8, PH1-CONTEXT). H0 공개 인터페이스이며 구현은 PH1-CONTEXT가 합니다.
+//! 문맥 구성 (Spec §6·§8, PH1-CONTEXT). 구현은 [`LocalContextBuilder`]입니다.
 //!
 //! Run마다 입력·지침·환경을 하나의 [`ContextSnapshot`]으로 고정합니다. 막는 문제가 있으면
 //! `ContextSnapshot::blocks_execution`이 참이고 Scheduler는 실행을 보류합니다. 요청 전략을 쓸 수 없으면
 //! `telos_schema::session_fallback`으로 Capsule로 대체해 `fallback`에 기록합니다.
+
+mod local;
+mod usage;
+pub use usage::{usage_record, usage_role};
+
+pub use local::{
+    CAPSULE_OUTPUT_NAME, LocalContextBuilder, LocalContextConfig, MAX_INLINE_INPUT_BYTES,
+    MAX_INSTRUCTION_BYTES, ProviderCatalog, ProviderFacts,
+};
 
 use async_trait::async_trait;
 use telos_schema::{ArtifactVersionRef, CapsuleContent, ContextSnapshot, RunContext, TaskRecord};
