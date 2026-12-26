@@ -1,0 +1,50 @@
+# Phase 1 진행 결정
+
+| 항목 | 값 |
+|---|---|
+| 작성 | PH1-INTEGRATION (`claude-opus-5.5/session-c9336d2c`), 2026-12-27 |
+| 근거 | 사용자 지시(2026-12-27): "Phase 1 완성. Codex와 Antigravity는 직접 CLI로 해당 폴더 안에서 세션이 남게 실행. Psyki-NAS 사용. 그 외에는 권장대로 결정하되 별도 문서로 남겨 나중에 바꿀 수 있게" |
+| 관계 | 배정의 단일 원본은 [배정표](WORK_ALLOCATION.md)입니다. 이 문서는 배정표 §6(환경·운영 결정)이 가리키는 Phase 1 진행 방식의 상세이며, 요구사항·Spec·H0 결정(D1~D15)을 바꾸지 않습니다 |
+
+## 바꾸는 방법
+
+각 결정은 사용자가 언제든 바꿀 수 있습니다. 바꾸면 해당 행의 "결정"을 고치고 "상태"를 `변경(날짜)`로 적은 뒤, 아래 변경 기록에 한 줄을 남깁니다. 이미 진행 중인 작업에 영향이 있으면 배정표 §7에도 기록합니다. "사용자 지정" 표시가 없는 행은 통합 담당의 권장안이며 사용자 확인을 받지 않은 것입니다.
+
+## 1. 담당 배정
+
+| ID | 항목 | 결정 | 출처 | 상태 |
+|---|---|---|---|---|
+| OD-01 | PH1-CODEX | Codex CLI에 맡깁니다. 통합 담당이 CLI를 직접 실행합니다 | 사용자 지정 | 적용 |
+| OD-02 | PH1-AGY | Antigravity CLI(`agy`)에 맡깁니다. 통합 담당이 CLI를 직접 실행합니다 | 사용자 지정 | 적용 |
+| OD-03 | PH1-CONFIG, PH1-RN | PH1-CODEX를 마친 뒤 같은 방식으로 Codex CLI에 맡깁니다. 두 작업은 계약만 쓰고 다른 미완 작업에 기대지 않아 위임하기 쉽습니다 | 권장안 | 적용 |
+| OD-04 | PH1-ARTIFACT, PH1-WORKSPACE, PH1-CONTEXT, PH1-HOST, PH1-MASTER, PH1-MCP, PH1-VALIDATION, PH1-EXT | 통합 담당이 직접 합니다. 순서는 ARTIFACT → WORKSPACE → HOST·MASTER(H1) → CONTEXT → MCP·VALIDATION → EXT입니다. H1 경로와 Core 모듈 사이의 연결이 많아 한 담당이 맡는 편이 통합 비용이 작습니다 | 권장안 | 적용 |
+| OD-05 | 서브 에이전트 | 쓰지 않습니다. 사용자가 요청하면 다시 판단합니다 | 기존 사용자 원칙 | 적용 |
+
+## 2. 위임 CLI 실행 방식
+
+| ID | 항목 | 결정 | 출처 | 상태 |
+|---|---|---|---|---|
+| OD-10 | 작업 위치 | 작업마다 `D:\worktree\TelosWeaver\ph1-<작업>` Worktree와 `ph1/<작업>` Branch를 쓰고, CLI는 그 Worktree를 작업 폴더로 실행합니다. 대표 저장소 작업 트리에서는 실행하지 않습니다 | 착수 지시 §1 | 적용 |
+| OD-11 | 세션 보존 | 위임 작업의 세션은 지우거나 Archive하지 않고 남깁니다. Codex는 App Server Thread(`source: vscode`), Antigravity는 `--app_data_dir=antigravity --project TelosWeaver`로 실행해 VS Code 확장 목록에 나오게 합니다([CLI 세션 표시 문서](../AGENT_CLI_VSCODE_SESSIONS.md) A3·C3). 병합 때 지우는 대상은 Adapter 실환경 시험이 만든 시험 세션과 환경 점검 세션뿐입니다 | 사용자 지정 | 적용 |
+| OD-12 | Codex 실행 | `codex app-server`를 [참고 클라이언트](../phase-0/evidence/PH0-CODEX/req022_app_server.py)로 실행합니다. 확장에 딸린 CLI, 사용자 기본 모델(현재 `gpt-6.3-astra`), effort `high`를 씁니다. `workspace-write` Sandbox, 네트워크 꺼짐, 승인 정책 `never`, 사용자 MCP 서버는 끕니다. 첫 Turn 뒤 후속 지시는 같은 Thread에 `--resume <ID>`로 보냅니다 | 권장안 | 적용 |
+| OD-13 | Antigravity 실행 | `~\.gemini\bin\agy.exe`를 `--mode auto`, `--disable-slash-commands`, stream-json 입출력, 모델 `gemini-4-neon-high`로 실행합니다. 후속 지시는 `--conversation <ID>`로 보냅니다. Antigravity Shell에서 `rust-lld`가 Windows SDK를 찾지 못하므로, 실행 전에 `vcvars64.bat`에서 얻은 `LIB`·`LIBPATH`·`INCLUDE`를 프로세스 환경에 넣습니다(2026-12-27 점검) | 권장안 | 적용 |
+| OD-14 | 커밋 | 위임받은 CLI는 파일만 고치고 커밋하지 않습니다. Codex Sandbox는 대표 저장소 `.git` 쓰기를 막으므로 Worktree에서 커밋할 수 없습니다(2026-12-27 점검). 두 Provider를 같은 방식으로 맞춥니다. 통합 담당이 변경을 검토하고 그 작업 Branch에 `Co-authored-by` 표시와 함께 커밋합니다. 배정표의 착수·완료 기록도 통합 담당이 적습니다 | 권장안 | 적용 |
+| OD-15 | 지시 내용 | 착수 지시 §1·§3의 자기 절, Spec §19.6, 배정표, AGENTS.md를 읽게 하고 독점 경로만 수정하게 합니다. 계약 변경이 필요하면 코드를 바꾸지 말고 요청 초안을 증거 문서에 적고 멈추게 합니다 | 착수 지시 §1 | 적용 |
+
+## 3. 환경·시험
+
+| ID | 항목 | 결정 | 출처 | 상태 |
+|---|---|---|---|---|
+| OD-20 | Linux Host | `Psyki-NAS`(SSH 별칭, Windows OpenSSH와 Bitwarden SSH Agent, 사용자 `gth1919`)를 씁니다. Rust는 로그인 Shell의 `~/.cargo/bin`에 있습니다 | 사용자 지정 | 적용 |
+| OD-21 | Linux 공용 Clone | 통합 담당이 `~/TelosWeaver`를 다시 만들고, 대표 저장소의 로컬 Commit을 SSH로 직접 보냅니다. GitHub push를 거치지 않습니다 | 권장안 | 적용 |
+| OD-22 | 실환경 시험 | H1·H2·H3과 Provider 실환경 시험은 매번 묻지 않고 실행합니다. 가벼운 시험 모델(H0 D10)과 저장소 밖 일회용 폴더만 쓰고, 사용량 한도에 걸리면 기다렸다가 다시 실행합니다 | 권장안 | 적용 |
+| OD-23 | Remote SSH 화면 경로 | VS Code Remote SSH 화면 조작은 통합 담당이 할 수 없습니다. SSH 명령 실행 증거는 통합 담당이 모으고, 화면 경로 확인 항목은 H3 보고에서 사용자 확인 항목으로 따로 적습니다 | 권장안 | 적용 |
+| OD-24 | CI | 기존 결정(보류)을 유지합니다 | 기존 사용자 결정 | 적용 |
+| OD-25 | GitHub push | 사용자가 요청할 때만 합니다 | 기존 사용자 원칙 | 적용 |
+| OD-26 | 게이트 판정 | H1·H2는 통합 담당이 판정해 배정표에 기록합니다. H3은 통합 담당이 근거를 모아 보고하고 사용자가 확정합니다(Spec §19.6.5) | Spec | 적용 |
+
+## 변경 기록
+
+| 날짜 | 변경 | 기록자 |
+|---|---|---|
+| 2026-12-27 | 처음 작성 | `claude-opus-5.5/session-c9336d2c` |
