@@ -1,9 +1,9 @@
 # TelosWeaver — 범용 멀티 에이전트 오케스트레이터 설계 및 기능 명세 (v1.5)
 
 > **프로젝트명:** TelosWeaver (`telos-weaver`)  
-> **문서 버전:** 1.5 (개정 1.5.15)  
+> **문서 버전:** 1.5 (개정 1.5.16)  
 > **작성일:** 2026-10-23  
-> **수정일:** 2026-11-17  
+> **수정일:** 2026-12-27  
 > **문서 유형:** 제품 범위·아키텍처·실행 계약·기능 요구사항·개발 및 검증 계획  
 > **상태:** 구현 기준 설계안. 사용자 확정 결정과 이를 구체화한 설계를 포함하며 구현 완료를 뜻하지 않습니다.  
 > **초기 UI:** VS Code Extension  
@@ -48,6 +48,7 @@
 | v1.5.13 | 2026-11-17 | PH1-SCHED 구현에서 정한 Scheduler 설계(REQ1-002): 단일 처리 순서와 한 요청 한 배치, 등록 시 Ready/Blocked 판정과 거부 조건, 예산 장부의 Task 수 예약·소비, Run 시작 순서와 실행 의도 기록 시점, 동시성 계산과 대기열·위임의 즉시 거부, 잠금 해제 시점, 요청 없는 재실행 금지, 재시도·재작업 상한의 계산, 완료 판정과 부모·후속 Task 해제, 취소 전파와 늦은 결과 처리, 실행 시간·대기 기한, 요청 주체 확인(§9.4·§9.5), 재시작 대조 판정표와 대조 판단(§14.3), Scheduler·실행 감독·정책 Port 변경(§19.6.2) |
 | v1.5.14 | 2026-11-17 | Provider 사이에 같아야 하는 규칙(REQ1-003): Task MCP 자격 파일 경로를 넘기는 환경 변수(§9.2), Provider 승인 요청의 행위 낱말 5개와 마스터 위임 목록의 같은 낱말 사용, 인자 Digest 계산 규칙(§4.3), `capsule` 요청의 Capsule Version 필수와 Scheduler의 전달(§8.2) |
 | v1.5.15 | 2026-12-27 | PH1-ARTIFACT 구현에서 정한 규칙: 내용 저장 위치·임시 파일을 거친 등록·읽을 때 확인·정리 유예(§5.3), 보고 출력 등록의 경로·JSON·기본값 규칙과 출력 계약 검사, `task-output` 입력의 채택 결과 선택과 문제 판정(§10), 참조 Checksum 조회 `Store::referenced_artifact_checksums`(REQ1-004) |
+| v1.5.16 | 2026-12-27 | PH1-WORKSPACE 구현 규칙: 모드별 위치·잠금·다시 쓰기, 고정과 Diff Artifact, 승인 Revision 반영 방식(꺼낸 Branch와 꺼내지 않은 Branch), 원본 읽기 잠금, 정리와 Branch 보존(§10). PH1-CONFIG 구현 규칙: 파일 크기·필드별 합성·상속과 초기화, 권한 교집합의 출처, Digest 계산, 설치 기록 형식·잠금·같은 값 처리(§13.1) |
 
 ## 목차
 
@@ -886,6 +887,8 @@ P0부터 모든 쓰기 Workspace에 소유권 제어를 적용합니다. Git Wor
 
 산출물의 이름·개수·형식 계약을 검사합니다. 큰 로그·Diff·바이너리는 메시지 본문 대신 Artifact로 참조하고 접근권·Checksum·Host를 확인합니다. 사용 중인 산출물과 미완 Run의 Workspace는 보존 규칙에 따라 정리하며 장애 조사 전에 자동 삭제하지 않습니다.
 
+**Workspace 구현(PH1-WORKSPACE):** Workspace ID를 지정하지 않으면 `ws-<Task ID>`이고, 요청 Host가 이 Core의 Host가 아니면 준비하지 않습니다. 쓰기 `directory`는 상태 디렉터리의 `workspaces/<ID>`, 쓰기 `git-worktree`는 `worktrees/<ID>`에 Branch `telos/<ID>`로 만들고, 읽기 Task는 원본 작업 트리를 씁니다. 쓰기는 Workspace Writer, 읽기는 Reader 잠금을 Run에 묶어 잡고, 원본을 직접 읽는 Task는 이름 붙은 잠금 `workspace-source`의 Reader도 잡습니다. 정리되지 않은 Workspace는 같은 Task만 다시 쓰며, 폴더와 Branch가 기록과 같을 때만 씁니다. 고정은 주입 경로를 뺀 변경을 TelosWeaver 이름으로 Commit하고 사용자 Hook·서명 설정을 쓰지 않습니다. Diff는 고정한 HEAD와 기준 Commit 사이만 만들고, 고정하지 않은 변경이 있으면 거부합니다. Patch는 `Diff` Artifact(출력 이름 `workspace-diff`, 출처는 대상 Revision)로 저장합니다. 반영은 승인한 Revision이 Worktree HEAD의 전체 Hash와 같고 Worktree가 깨끗할 때만 하며, `workspace-source` Writer를 잡아 원본을 읽는 Run이 있으면 미룹니다. 대상 Branch가 원본 작업 트리에 꺼내져 있으면 추적 파일 변경이 없을 때만 `--no-ff` Merge를 하고 충돌이면 되돌립니다. 꺼내지 않은 Branch는 작업 트리 없이 Merge Tree를 만들어 Ref를 비교 후 교체합니다. Merge Commit 본문에는 Workspace·승인·Revision을 남깁니다. 정리는 잠금이 남았거나 고정하지 않은 변경이 있으면 `Retained`로 두고, 반영하지 않은 고정 Commit이 있는 Branch는 남겨 다음 준비 때 다시 꺼냅니다. 기한이 지난 잠금도 대조(§14.3) 전에는 넘겨받지 않습니다.
+
 **출력 등록과 입력 연결(PH1-ARTIFACT):** Worker가 보고한 출력(`ReportedOutput`)은 Task 계약에 있는 이름만 받습니다. 보고 전체를 먼저 검사하고 하나라도 맞지 않으면 아무것도 등록하지 않습니다. 파일 출력은 Workspace 상대 경로만 받습니다. 절대 경로·드라이브·`..`·Symlink로 Workspace 밖을 가리키거나 주입 경로(`.agents/`, 대소문자 무시) 안에 있으면 거부하고, 계약에 `relativePath`가 있으면 같은 경로여야 합니다. `structured` 종류나 `application/json` 출력은 JSON으로 읽혀야 합니다. 계약에 Content Type이 없으면 종류별 기본값을 쓰고, 파일 출력의 출처(`sourceRevision`)는 고정 Commit이 없으면 Workspace 상대 경로입니다. 출력 계약 검사는 필수 출력 누락·개수·종류·Content Type·계약에 없는 이름을 각각 알립니다. 입력 연결 `task-output`은 Producer Revision의 결과로 채택된(`task-result` 참조) Version 중 Output 이름이 같은 것을 고릅니다. 판정은 다음과 같습니다. 채택된 결과가 없으면 실행을 막는 `missing`입니다. 같은 Revision의 서로 다른 Run에서 채택됐으면 막는 `conflict`입니다. Producer가 더 새 Revision이면 막지 않는 `stale`입니다. 같은 이름의 연결이 여럿이면 막는 `conflict`입니다.
 
 ## 11. Validation·승인·재작업
@@ -1024,6 +1027,8 @@ Run에 최종 설정, 각 항목의 출처, Policy Revision과 해시를 저장�
 **파일 형식·위치(H0 D7):** 설정은 TOML입니다. 사용자/Host 설정은 `%APPDATA%\telos-weaver\config.toml`(Linux `$XDG_CONFIG_HOME/telos-weaver/config.toml`), 프로젝트 설정은 `<프로젝트>/.telos-weaver/config.toml`입니다. 프로젝트 설정은 저장소에 커밋할 수 있지만 권한 상한을 넓히지 못하고 좁히기만 합니다. Phase 0의 운영자 정책 JSON은 이 설정으로 대체합니다(H0 D13).
 
 **설정 계약(H0 계약 `config`):** 각 계층 파일은 기본 마스터·Provider별 설정(실행 파일·모델·목록 표시)·권한 상한·예산 Profile·이름 붙인 검증 명령(프로그램·기본 인자·추가 허용 인자·Timeout)·Artifact 상한·RN 실행 파일을 가지며 정의되지 않은 키는 거부합니다. 항목은 세 종류입니다. 일반 설정은 뒤 계층이 덮어쓰고, 권한 상한은 모든 계층의 교집합만 쓰며, 실행 파일·인증 같은 Host 귀속 항목은 제품 기본값·사용자/Host 계층에서만 정할 수 있어 프로젝트·Task 계층에 있으면 로드를 거부합니다. 최종 설정은 항목별 값·계층·출처 파일과 전체 Digest로 Run에 기록합니다. TelosWeaver가 사용자 설정 파일에 써 넣는 항목(RN·Task MCP)은 소유자·파일·키·값 Digest를 기록하고, 사용자 값이 이미 있으면 덮어쓰지 않고 충돌로 보고하며, 제거할 때 설치 뒤 사용자가 바꾼 값은 보존합니다(CFG-03).
+
+**설정 구현(PH1-CONFIG):** 계층 파일은 파일당 최대 256 KiB의 UTF-8 TOML입니다. 마스터와 Provider 설정은 필드별로 합성합니다. 마스터 Provider가 바뀌면 따로 지정하지 않은 이전 모델은 이어받지 않습니다. 모델 목록을 생략하면 상속하고 빈 배열은 초기화입니다. 검증 명령은 이름별, 예산 Profile은 ID별로 정의 전체를 교체하며, 한 계층에서 같은 Profile ID를 반복할 수 없습니다. 사용자/Host 계층이 권한을 주지 않으면 권한이 없습니다. 권한 항목은 누적 교집합을 담고 마지막으로 상한을 준 계층을 출처로 기록합니다. 제품 기본값과 명시적 Task 입력은 출처 파일 경로가 없습니다. Digest는 최종 항목을 키 순으로 정렬하고 값·계층·출처를 담은 압축 JSON(객체 키 정렬)의 SHA-256이며 `sha256:<소문자 16진수>`로 씁니다. 설치 기록은 Host가 지정한 사용자 상태 경로에 `InstalledSetting`의 JSON 배열로 저장합니다. 대상 파일은 절대 경로로 기록하고 `.toml`은 TOML, 나머지는 JSON으로 읽으며, 대상과 기록은 파일당 최대 16 MiB입니다. 기존 소유 기록이 없으면 같은 값이 이미 있어도 충돌로 처리합니다. 변경 중에는 기록 파일 이름에 `.lock`을 붙인 파일을 잠급니다.
 
 ### 13.2 예산과 제어 상한
 

@@ -29,11 +29,11 @@ H0에서 각 `mod.rs`에 공개 Trait과 오류 타입만 두었습니다(Spec �
 | `persistence` | `Store`(동기), `WriteBatch`·`StateWrite`, 구현 `SqliteStore` | 프로젝트별 SQLite(`core.db`) 독점 연결, 조건부 쓰기 한 번 = 한 Transaction, Journal 커서·정리, 실행 의도·멱등 키·잠금, Provider 원본 이벤트, Schema 버전·백업·Migration. **구현됨(라이브러리)**, Daemon 연결은 SCHED·HOST 통합 때 | §14 | PH1-PERSIST | SAFE-06·13, OPS-01·03 |
 | `scheduler` | `Scheduler`, `RunExecutor`(HOST가 구현), `SchedulerPolicy`(MASTER가 구현), `Actor`·`RunReport`, 구현 `TaskScheduler` | 단일 처리 순서, 등록·의존성·순환·깊이·Task 수 상한, 동시성 대기열, Run 시작과 실행 의도 기록, 재시도·재작업, 취소 전파, 검증 연결·완료 판정, 기한, 재시작 대조. **구현됨(라이브러리)**, Daemon 연결은 HOST 통합 때 | §9, §14.3 | PH1-SCHED | TASK-01~06, DELEG-04·09·10, SAFE-02·13 |
 | `context` | `ContextBuilder` | Context Snapshot, Capsule 저장, Provider 입력 본문 | §6, §8 | PH1-CONTEXT | CTX-01~04, SESS-06~07 |
-| `workspace` | `WorkspaceManager` | none/directory/git-worktree, 잠금, Diff, Revision 고정, 승인 Revision 반영 | §10, §12 | PH1-WORKSPACE | WS-01~02, GIT-01~05·08 |
+| `workspace` | `WorkspaceManager`, 구현 `LocalWorkspaceManager` | none/directory/git-worktree, 기준 기록, 잠금, 고정·Diff Artifact, 승인 Revision 반영, 정리·보존. **구현됨(라이브러리)** | §10, §12 | PH1-WORKSPACE | WS-01~02, GIT-01~05·08 |
 | `artifact` | `ArtifactStore`(동기), `NewArtifact`. 구현 `FsArtifactStore`, 함수 `register_reported_outputs`·`check_output_contract`·`resolve_inputs` | 내용 주소 저장, 불변 Version, Checksum 확인 읽기, 참조·정리, 보고 출력 등록, 출력 계약 검사, 입력 연결 해석 | §5.3, §10 | PH1-ARTIFACT | ART-01~03 |
 | `validation` | `Validator`, `ApprovalService` | 검증 Job, 승인 요청·결정·실행 직전 소비·철회 | §11 | PH1-VALIDATION | VAL-01, VERIFY-01~03·06~07 |
 | `mcp` | `TaskMcpService` | Run 범위 연결 정보 발급·폐기, 여섯 도구 처리 | §7.3, §9.2 | PH1-MCP | DELEG-01~03, SAFE-08 |
-| `config` | `ConfigService`(동기) | 사용자·프로젝트 TOML 합성, Host 귀속 검사, 설치 항목 소유권 | §13.1 | PH1-CONFIG | CFG-01~03 |
+| `config` | `ConfigService`(동기), 구현 `FileConfigService`, 함수 `resolve_for_task`·`effective_permissions` | 사용자·프로젝트 TOML 합성, 출처·Digest, 권한 교집합, Host 귀속 거부, 설치 항목 소유권. **구현됨(라이브러리)** | §13.1 | PH1-CONFIG | CFG-01~03 |
 
 `policy`의 정식 정책 서비스(경로·명령·Session 소유권·예산 잔액 조회)와 `master`의 미집행 kind 5종(검증·재작업·사용자 질문·완료 판정 등)은 PH1-MASTER, `api`·`execution`의 Phase 1 확장은 PH1-HOST가 맡습니다.
 
