@@ -1,7 +1,7 @@
 # TelosWeaver — 범용 멀티 에이전트 오케스트레이터 설계 및 기능 명세 (v1.5)
 
 > **프로젝트명:** TelosWeaver (`telos-weaver`)  
-> **문서 버전:** 1.5 (개정 1.5.26)  
+> **문서 버전:** 1.5 (개정 1.5.27)  
 > **작성일:** 2026-10-23  
 > **수정일:** 2026-12-27  
 > **문서 유형:** 제품 범위·아키텍처·실행 계약·기능 요구사항·개발 및 검증 계획  
@@ -59,6 +59,7 @@
 | v1.5.24 | 2026-12-27 | Phase 1 RN: `rn.send`의 대상(같은 Host의 CLI 메일함, `pull`), 최초 접수 시각 저장과 기한 고정, 발신자·멱등 키 Digest로 정하는 RN ID(§12.2). 독립 설치 도구의 소유 기록·Backup·Diff·복원 조건(§12.3). Phase 1 Daemon은 Host 설정 `rnExecutable`이 있을 때 RN을 띄움(§12.3, PH1-RN) |
 | v1.5.25 | 2026-12-27 | Task MCP 호출에는 Provider 쪽 승인을 따로 받지 않음: Codex는 주입한 서버에만 `default_tools_approval_mode = "approve"`, Claude는 `mcp__<서버>` 허용. 권한은 Core가 Run 자격·범위로 검사(§9.2, OD-38) |
 | v1.5.26 | 2026-12-27 | 마스터 Turn 입력의 Task마다 Worker 보고(`task-report`)의 요약과 미해결 항목을 길이 제한으로 넣고, 지시가 아닌 자료로 표시(§4.1, E2E-02, SAFE-09, OD-39) |
+| v1.5.27 | 2026-12-27 | `rn.send`의 Artifact 참조(COMM-10 P0): 선택 필드 `artifacts`(16개까지), Core가 보내기 전에 이 프로젝트의 Version인지 확인, 참조는 멱등 Digest에 포함, RN은 참조만 저장·전달하고 수신 메시지와 CLI 메일함에 표시, 메시지는 Artifact 보유자가 아님(§12.2) |
 
 ## 목차
 
@@ -991,6 +992,8 @@ Envelope는 messageId·taskId·runId·correlationId·idempotencyKey, 송수신�
 전달 재시도와 작업 재실행은 다릅니다. 같은 키의 다른 내용을 거부하고 중복·만료를 검사합니다. 사람이 읽는 주소는 영구 Session ID가 아니므로 재바인딩되면 자동 전송을 보류합니다.
 
 Phase 1 Local API `rn.send`(v1.5.24): 대상은 같은 Host에서 RN에 연결한 CLI 메일함으로 제한하고 `pull`로 보냅니다. Core는 같은 멱등 키의 첫 요청에서 접수 시각을 보내기 전에 저장하고, 기한은 그 시각에 TTL(1초~604800초)을 더해 고정합니다. 응답을 잃은 재시도도 같은 시각을 써서 같은 Envelope가 됩니다. RN의 messageId·correlationId·idempotencyKey는 발신자(Core 메일함)와 API 멱등 키의 Digest입니다. 같은 키의 재요청은 저장한 결과에 RN의 최신 Receipt를 붙여 돌려줍니다. 접수·전달은 실행 권한이나 Task 결과가 아닙니다(SAFE-11·14).
+
+Artifact 참조(v1.5.27, COMM-10): 큰 내용은 본문에 넣지 않고 `rn.send`의 선택 필드 `artifacts`에 Artifact Version 참조(`artifactId`·`versionId`)로 16개까지 싣습니다. Core는 RN에 보내기 전에 각 참조가 이 프로젝트 저장소에 있는지 확인하고, 없으면 `not_found`, 중복이나 상한 초과는 `invalid_request`로 거부합니다. 참조는 같은 키의 충돌 판정(Digest)에 들어갑니다. Artifact 내용은 RN으로 보내지 않습니다. RN은 참조를 메시지와 함께 저장하고 수신 메시지(`InboundMessage.artifacts`)와 CLI 메일함에 보여 줍니다. RN은 참조의 존재를 확인하지 않습니다. 받는 쪽은 Core의 `artifacts.read`로 내용을 읽습니다. 메시지는 Artifact 보유자(Holder)가 되지 않습니다. Phase 1 Core는 Artifact 정리(GC)를 자동으로 실행하지 않으므로 참조한 Version이 지워지지 않지만, 정리를 도입할 때 메시지 보유자를 함께 정해야 합니다.
 
 Attached Session은 Core가 소유하지 않을 수 있습니다. 구조화 결과는 인증된 `report_task_result` 등으로 회수하고 자연어 응답은 검토 대상으로 다룹니다. RN의 수신 승인은 도구 실행 승인을 대체하지 않습니다.
 

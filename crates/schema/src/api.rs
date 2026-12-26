@@ -534,6 +534,8 @@ pub struct TasksToolParams {
 
 /// 한 번에 읽는 최대 바이트입니다. Base64 확장 뒤에도 프레임 상한 안에 들어가게 둡니다.
 pub const MAX_ARTIFACT_READ_BYTES: u32 = 512 * 1024;
+/// `rn.send` 하나에 넣을 수 있는 Artifact 참조 수 (COMM-10).
+pub const MAX_RN_ARTIFACT_REFS: usize = 16;
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
