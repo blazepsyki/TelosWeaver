@@ -204,8 +204,12 @@ impl Phase1Api {
     /// `rn.send` (§12.2, RN-03, COMM-03·07, SAFE-11·14). 최초 접수 시각을 보내기 전에 저장하고, 같은 키의 재시도는
     /// 그 시각을 다시 써서 같은 기한·같은 Envelope가 되게 합니다. 접수는 실행 권한이나 Task 결과가 아닙니다.
     async fn rn_send(&self, p: RnSendParams) -> Result<Value, ApiError> {
-        let digest =
-            args_digest(&json!({"endpoint": p.endpoint, "text": p.text, "ttlSecs": p.ttl_secs}));
+        // 참조가 없을 때는 기존 Digest를 그대로 씁니다. 참조는 같은 키의 충돌 판정에 들어갑니다.
+        let mut request = json!({"endpoint": p.endpoint, "text": p.text, "ttlSecs": p.ttl_secs});
+        if !p.artifacts.is_empty() {
+            request["artifacts"] = json!(p.artifacts);
+        }
+        let digest = args_digest(&request);
         if let Some(previous) = self.replay("rn.send", &p.idempotency_key, &digest)? {
             // 전달 상태는 바뀔 수 있으니 RN에 최신 Receipt를 묻고, 묻지 못하면 저장한 결과를 돌려줍니다.
             if let (Some(client), Ok(mut stored)) = (
@@ -224,6 +228,7 @@ impl Phase1Api {
                 "rn.send only reaches endpoints on this host",
             ));
         }
+        self.check_message_artifacts(&p.artifacts)?;
         let client = self
             .rn
             .get()
@@ -253,6 +258,38 @@ impl Phase1Api {
         let value = serialized(result)?;
         self.remember("rn.send", &p.idempotency_key, &digest, &value)?;
         Ok(value)
+    }
+
+    /// 메시지는 Artifact 내용이 아니라 이 프로젝트에 있는 Version의 참조만 싣습니다 (COMM-10, §10·§12.2).
+    fn check_message_artifacts(&self, refs: &[ArtifactVersionRef]) -> Result<(), ApiError> {
+        if refs.len() > telos_schema::api::MAX_RN_ARTIFACT_REFS {
+            return Err(api_error(
+                ApiErrorCode::InvalidRequest,
+                "too many Artifact references in one message",
+            ));
+        }
+        let mut seen = std::collections::HashSet::new();
+        for target in refs {
+            if !seen.insert((&target.artifact_id, &target.version_id)) {
+                return Err(api_error(
+                    ApiErrorCode::InvalidRequest,
+                    "duplicate Artifact reference",
+                ));
+            }
+            if self
+                .core
+                .store
+                .artifact_version(target)
+                .map_err(store_error)?
+                .is_none()
+            {
+                return Err(api_error(
+                    ApiErrorCode::NotFound,
+                    "unknown Artifact Version",
+                ));
+            }
+        }
+        Ok(())
     }
 
     pub fn core(&self) -> &Arc<Phase1Core> {
