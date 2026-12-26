@@ -75,7 +75,9 @@ fn real_daemon_xdg_permissions_auth_health_phase1_methods_and_cleanup() {
             .unwrap(),
     );
     println!("daemonPid={}", daemon.0.id());
-    let deadline = Instant::now() + Duration::from_secs(10);
+    // Phase 1 startup discovers and version-probes the three provider CLIs (§7.5) before listening.
+    let started = Instant::now();
+    let deadline = started + Duration::from_secs(60);
     let stream = loop {
         assert!(
             daemon.0.try_wait().unwrap().is_none(),
@@ -84,6 +86,7 @@ fn real_daemon_xdg_permissions_auth_health_phase1_methods_and_cleanup() {
         if token_path.is_file()
             && let Ok(stream) = UnixStream::connect(&socket)
         {
+            println!("readyAfterMs={}", started.elapsed().as_millis());
             break stream;
         }
         assert!(Instant::now() < deadline, "daemon readiness timeout");
