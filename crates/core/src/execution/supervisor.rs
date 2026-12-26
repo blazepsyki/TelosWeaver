@@ -356,58 +356,14 @@ impl ExecutionSupervisor {
                 }
             }
             let mut state = record.state.lock().unwrap();
-            state.status =
-                match check_run_events(&state.events) {
-                    Ok(RunTermination::TerminalError) => match state
-                        .events
-                        .last()
-                        .and_then(|e| ProviderEventPayload::parse(e.kind, &e.payload).ok())
-                    {
-                        Some(ProviderEventPayload::Error(ErrorPayload {
-                            kind: FailureKind::Unknown,
-                            ..
-                        })) => RunStatus::Interrupted,
-                        _ => RunStatus::Failed,
-                    },
-                    Ok(_) => {
-                        let turn = state.events.iter().rev().find_map(|e| {
-                            match ProviderEventPayload::parse(e.kind, &e.payload).ok()? {
-                                ProviderEventPayload::TurnFinished(p) => Some(p.status),
-                                _ => None,
-                            }
-                        });
-                        let process = state.events.last().and_then(|e| {
-                            match ProviderEventPayload::parse(e.kind, &e.payload).ok()? {
-                                ProviderEventPayload::ProcessExited(p) => Some(p),
-                                _ => None,
-                            }
-                        });
-                        let uncertain = process.as_ref().is_some_and(|p| {
-                            p.children_reaped != Some(true)
-                                || p.termination == ProcessTermination::Unknown
-                                || p.termination == ProcessTermination::External
-                        });
-                        let nonzero = process.as_ref().is_some_and(|p| p.exit_code != Some(0));
-                        match turn {
-                            // Spec §7.3: cancellation cannot hide unconfirmed teardown.
-                            _ if uncertain => RunStatus::Interrupted,
-                            Some(TurnStatus::Cancelled) => RunStatus::Cancelled,
-                            Some(TurnStatus::Interrupted | TurnStatus::Unknown) => {
-                                RunStatus::Interrupted
-                            }
-                            Some(TurnStatus::Failed) => RunStatus::Failed,
-                            _ if nonzero => RunStatus::Failed,
-                            _ => RunStatus::Succeeded,
-                        }
-                    }
-                    Err(_) => {
-                        state.failure = Some(api_error(
-                            ApiErrorCode::Unavailable,
-                            "provider stream ended without valid termination",
-                        ));
-                        RunStatus::Interrupted
-                    }
-                };
+            let outcome = super::run_outcome(&state.events);
+            if check_run_events(&state.events).is_err() {
+                state.failure = Some(api_error(
+                    ApiErrorCode::Unavailable,
+                    "provider stream ended without valid termination",
+                ));
+            }
+            state.status = outcome.status;
             state.complete = true;
             drop(state);
             record.changed.send_modify(|v| *v += 1);
