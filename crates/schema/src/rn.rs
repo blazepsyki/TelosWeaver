@@ -338,6 +338,9 @@ pub struct InboundMessage {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub reply_to: Option<String>,
     pub body: String,
+    /// 보낸 쪽이 참조한 Artifact Version (COMM-10). 내용이 아니라 참조만 옵니다.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub artifacts: Vec<ArtifactVersionRef>,
     pub received_at: String,
 }
 

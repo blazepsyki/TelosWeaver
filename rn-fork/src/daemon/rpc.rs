@@ -546,6 +546,7 @@ impl Daemon {
                     sender_address: m.from.clone(),
                     reply_to: m.reply_to.clone(),
                     body: m.body.clone(),
+                    artifacts: Vec::new(),
                     received_at: telos::rfc3339(m.sent_at),
                 };
                 if hub.publish(RnEventKind::Message, json!(inbound)) > 0 {

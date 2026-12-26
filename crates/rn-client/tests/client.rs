@@ -393,6 +393,7 @@ async fn controlled_envelope_pins_expiry_sender_and_receipt_id() {
         idempotency_key: "key".into(),
         text: r#"{"allow":true}"#.into(),
         ttl_secs: 1,
+        artifacts: vec![],
     };
     let time = SystemTime::UNIX_EPOCH + Duration::from_millis(1_709_164_799_123);
     assert!(matches!(
@@ -491,6 +492,7 @@ async fn controlled_send_replay_expiry_and_disconnect() {
         idempotency_key: "key/".repeat(64),
         text: "controlled-body".into(),
         ttl_secs: 60,
+        artifacts: vec![],
     };
     let first = client.rn_send(&p, admitted).await.unwrap();
     let original_request = p.clone();
