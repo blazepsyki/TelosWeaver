@@ -154,7 +154,7 @@ P0 구현을 막는 계약 변경 요청은 없습니다.
 |---|---|
 | 작업 Branch / Worktree | `ph1/extrn` / `D:\worktree\TelosWeaver\ph1-extrn` |
 | 담당 | Antigravity CLI Conversation `3fcf8a0b-ebb8-4a72-aff0-b4ad635e6dc0` |
-| 커밋 상태 | 통합 담당 검수 뒤 커밋 `d481333` |
+| 커밋 상태 | 통합 담당 검수 뒤 커밋 `a85a605` |
 
 ### 7.1 수정·추가 파일
 
