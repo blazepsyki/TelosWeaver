@@ -46,7 +46,7 @@
 1. **PH1-RN 남은 연결**: RN Fork·Client·Core API(`rn.status`·`rn.send`)·Daemon 연결은 끝났습니다(W·L). 남은 것은 확장의 RN 상태·Receipt 표시(COMM-05·08, UI-10)입니다. RN 설치·제거는 독립 도구 `telos-rn setup`이 맡고 Core에 설치 명령을 두지 않기로 했습니다(OD-40, CFG-03·E2E-09 충족).
 2. **Linux 실제 Provider E2E**: NAS의 Claude·Antigravity 인증이 만료되어 실행하지 못했습니다. 사용자가 NAS에서 다시 로그인해야 합니다.
 3. **Remote SSH와 확장 화면 확인**: UI-01~04·06, AGENT-05, R 환경(SESS-03, OPS-01, UI-07, E2E-07)이 남았습니다. 실제 VS Code 화면은 사용자 확인이 필요합니다(OD-23).
-4. **이월 P1-5**(SAFE-03): Core 프로세스 증거(SB-12·13)는 구현되지 않았습니다.
+4. **이월 P1-5·P1-4(HOST)**: 끝났습니다. Windows 정상 종료는 stdin EOF만 쓰고 결과를 구분해 남기며 SB-12는 제한으로 유지합니다(OD-41). Linux Local API 대체 경로와 다른 사용자 거부(SB-13)는 NAS에서 확인했습니다([증거](P1_5_HOST_PROCESS.md)). SAFE-03은 Claude·Agy Linux 실환경만 남았습니다.
 
 ## 5. 이번 확인에서 고친 결함
 

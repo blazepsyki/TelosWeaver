@@ -47,8 +47,7 @@
 | ID | 대상 | 기능 | 상태 | 이유·근거 | 지원하려면 |
 |---|---|---|---|---|---|
 | SB-11 | Core | `capsule` 세션 모드 | 미구현 | Phase 0 정책·마스터 검증기가 거부(`integration/policy.rs`, `policy/validator.rs`). Claude Adapter는 새 세션으로 시작하고 `capsuleVersionId` 없는 요청을 거부하며 실환경 통과(2026-11-17, [PH1-CLAUDE 증거](phase-1/evidence/PH1-CLAUDE/README.md)). Codex·Antigravity Adapter도 새 세션으로 시작하고 `capsuleVersionId` 없는 요청을 거부하며 실환경 통과(2026-12-27, PH1-CODEX·PH1-AGY 증거). Core의 Capsule 조립은 구현(2026-12-27, `LocalContextBuilder`: 지정 Capsule 조회, 기본 Capsule 생성, Resume·Fork 미지원 시 대체, [PH1-CONTEXT 증거](phase-1/evidence/PH1-CONTEXT/README.md)). 정책 허용(MASTER)과 Launcher 연결(HOST)이 남음 | Capsule 문맥 조립(Spec §8.1)·정책 허용 구현 |
-| SB-12 | Core(Windows) | 정상 종료 신호 | 미구현 | 취소 시 stdin을 닫고 유예 뒤 Job 강제 종료(통합 증거 §7.4) | Windows 정상 종료 수단 설계(P1-5) |
-| SB-13 | Core(Linux) | Local API 다른 사용자 접근 거부, `XDG_RUNTIME_DIR` 없는 대체 경로 | 미검증 | 권한(0600/0700)만 확인(통합 증거 §9.3) | 다른 사용자 계정·변수 미설정 환경에서 시험 |
+| SB-12 | Core(Windows) | 정상 종료 신호 | 설계상 미지원 | 취소 시 stdin을 닫고 유예 뒤 Job 강제 종료, 결과를 `TerminatedOnRequest`·`Killed`·자식 회수로 구분. `CTRL_BREAK`는 Provider가 각자 숨은 콘솔을 받아 닿지 않고 `AttachConsole`은 Core 전체 상태를 바꿈(OD-41, [P1-5 증거](phase-1/evidence/PH1-INTEGRATION/P1_5_HOST_PROCESS.md)) | Provider 실행 방식(콘솔 공유)을 바꾸는 결정, 또는 Provider CLI가 별도 종료 요청 수단을 제공할 때 |
 | SB-14 | Core(Linux) | Core와 감시 프로세스 동시 유실, 종료할 수 없는 프로세스, PID Namespace | 범위 밖 | REQ-023 한계(통합 증거 §9.9) | 필요 시 cgroup 등 별도 설계 |
 | SB-15 | 전체 | macOS | 범위 밖 | Phase 0 대상 아님 | 대상 플랫폼 추가 결정 |
 | SB-25 | Core | 검증 종류 `assertion`·`ai-review`·`visual`·`custom`, `schema`의 전체 JSON Schema 평가 | 미구현(P1) | Spec §11.1 P1 범위. `schema`는 JSON 해석·`expectedType`·`requiredKeys`만 검사([PH1-VALIDATION 증거](phase-1/evidence/PH1-VALIDATION/README.md) §3) | Phase 2 검증 확장 |
@@ -77,3 +76,4 @@
 | Claude `native_resume`·`native_fork`가 Phase 1 조건 때문에 `unverified`(SB-10의 Claude 부분) | 2026-11-17 H0 판정 기준(`judge`·사전 점검)으로 판정, 증거가 있으면 `supported` | `c9df89e`, [PH1-CLAUDE 증거](phase-1/evidence/PH1-CLAUDE/README.md) |
 | SB-08 Codex `send_input`·`answer_approval`(Linux) 미검증 | 2026-12-27 `psyki-nas` `codex-cli 0.180.0-alpha.5.1`에서 두 시험 통과, 내장 증거 추가 | [PH1-CODEX 증거](phase-1/evidence/PH1-CODEX/README.md) §4.3 |
 | SB-10 Antigravity `native_resume`·`native_fork`가 Phase 0 기준으로 `unverified` | 2026-12-27 H0 판정 기준(`judge`·사전 점검) 적용, 1.6.4 Windows·Linux 실환경 통과와 내장 증거 추가. `native_fork`는 SB-01로 미지원 유지 | [PH1-AGY 증거](phase-1/evidence/PH1-AGY/README.md) §4.4 |
+| SB-13 Linux Local API 다른 사용자 접근 거부·`XDG_RUNTIME_DIR` 없는 대체 경로 미검증 | 2026-12-27 `psyki-nas`에서 실제 Daemon으로 `/tmp/telos-weaver-<uid>`(0700)·Socket 0600 확인, 다른 uid(65534)의 Socket·토큰 접근 거부 | [P1-5 증거](phase-1/evidence/PH1-INTEGRATION/P1_5_HOST_PROCESS.md) |
