@@ -2,7 +2,7 @@
 use super::rpc::{error, remote_error};
 use crate::AdapterError;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use telos_schema::*;
 
 pub(super) struct Mapped {
@@ -21,6 +21,7 @@ pub(super) struct Mapper {
     thread: String,
     turn: String,
     rendered: HashSet<String>,
+    file_changes: HashMap<String, (String, String)>,
     started: HashSet<String>,
     completed: HashSet<String>,
     usage: Option<UsagePayload>,
@@ -34,6 +35,7 @@ impl Mapper {
             thread,
             turn,
             rendered: HashSet::new(),
+            file_changes: HashMap::new(),
             started: HashSet::new(),
             completed: HashSet::new(),
             usage: None,
@@ -52,6 +54,11 @@ impl Mapper {
                 .and_then(Value::as_str)
                 .is_none_or(|id| id == self.turn)
     }
+    // Spec §11.2, REQ1-003: App Server can send the patch only on item/started.
+    pub fn file_change(&self, id: &str) -> Option<&(String, String)> {
+        self.file_changes.get(id)
+    }
+
     pub fn denied(&mut self, id: &str, name: &str) -> Vec<Mapped> {
         let mut values = Vec::new();
         if self.started.insert(id.into()) {
@@ -76,6 +83,16 @@ impl Mapper {
         values
     }
     pub fn map(&mut self, method: &str, params: &Value) -> Result<Vec<Mapped>, AdapterError> {
+        // Spec §7.3, AGENT-02: a second Turn on our Thread is not part of this Run.
+        if method == "turn/started"
+            && params["threadId"] == self.thread
+            && (self.finished || params["turn"]["id"] != self.turn)
+        {
+            return Err(error(
+                FailureKind::ProtocolParse,
+                "unexpected additional Codex Turn",
+            ));
+        }
         if !self.relevant(params) {
             return Ok(vec![]);
         }
@@ -99,6 +116,14 @@ impl Mapper {
                     .ok_or_else(|| error(FailureKind::ProtocolParse, "missing Codex item"))?;
                 let kind = required(item, "type")?;
                 let id = required(item, "id")?;
+                if kind == "fileChange" {
+                    self.file_changes.remove(id);
+                    if method == "item/started"
+                        && let Some(change) = file_change(&item["changes"])
+                    {
+                        self.file_changes.insert(id.to_owned(), change);
+                    }
+                }
                 if kind == "agentMessage"
                     && method == "item/completed"
                     && self.rendered.insert(id.into())
@@ -258,6 +283,21 @@ impl Mapper {
         Ok(result)
     }
 }
+// Keep the original changes bound to the paths without retaining patch bodies.
+pub(super) fn file_change(changes: &Value) -> Option<(String, String)> {
+    let paths = changes
+        .as_array()?
+        .iter()
+        .map(|change| change["path"].as_str().filter(|path| !path.is_empty()))
+        .collect::<Option<Vec<_>>>()?;
+    let target = match paths.as_slice() {
+        [] => return None,
+        [only] => (*only).to_owned(),
+        _ => serde_json::to_string(&paths).ok()?,
+    };
+    Some((target, args_digest(changes)))
+}
+
 fn usage_counts(value: &Value) -> Result<UsagePayload, AdapterError> {
     let usage = value
         .as_object()

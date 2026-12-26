@@ -298,6 +298,7 @@ impl RpcClient {
                     serde_json::to_string(name).unwrap()
                 };
                 overrides.insert(format!("mcp_servers.{key}.enabled"), json!(false));
+                overrides.insert(format!("mcp_servers.{key}.required"), json!(false));
             }
         }
         for (key, value) in [

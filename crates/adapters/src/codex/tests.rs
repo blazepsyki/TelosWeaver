@@ -20,6 +20,13 @@ enum Mode {
     Steer,
     Permissions,
     NonInteractive,
+    Command,
+    Continued,
+    WrongSteer,
+    MissingFlag,
+    RejectedFlag,
+    ChangedMinor,
+    InvalidVersion,
 }
 #[derive(Default)]
 struct MockRuntime {
@@ -35,12 +42,49 @@ struct MockHandle {
     mode: Mode,
     thread: Mutex<String>,
     closed: AtomicUsize,
+    rejected: bool,
 }
 #[async_trait]
 impl ProcessRuntime for MockRuntime {
-    async fn spawn(&self, _: CommandSpec) -> Result<Arc<dyn ProcessHandle>, RuntimeError> {
+    async fn spawn(&self, spec: CommandSpec) -> Result<Arc<dyn ProcessHandle>, RuntimeError> {
         self.spawns.fetch_add(1, Ordering::Relaxed);
         let (sender, output) = mpsc::unbounded_channel();
+        if spec.args != ["app-server", "--stdio"] {
+            let help = "Usage: codex app-server [OPTIONS]\n  --stdio  Serve on stdin";
+            let line = if spec.args == ["--version"] {
+                match self.mode {
+                    Mode::ChangedMinor => "codex-cli 0.165.0",
+                    Mode::InvalidVersion => "fixture-version",
+                    _ => "codex-cli 0.164.1",
+                }
+            } else if spec.args == ["app-server", "--help"] {
+                if matches!(self.mode, Mode::MissingFlag) {
+                    "Usage: codex app-server [OPTIONS]\n  --stdio-other  Replaces --stdio"
+                } else {
+                    help
+                }
+            } else {
+                assert_eq!(spec.args, ["app-server", "--stdio", "--help"]);
+                help
+            };
+            for line in line.lines() {
+                sender
+                    .send(OutputEvent::Line {
+                        stream: OutputStream::Stdout,
+                        sequence: 1,
+                        data: line.into(),
+                    })
+                    .unwrap();
+            }
+            for stream in [OutputStream::Stdout, OutputStream::Stderr] {
+                sender
+                    .send(OutputEvent::Closed {
+                        stream,
+                        sequence: 2,
+                    })
+                    .unwrap();
+            }
+        }
         Ok(Arc::new(MockHandle {
             id: ProcessIdentity {
                 pid: 1,
@@ -52,6 +96,8 @@ impl ProcessRuntime for MockRuntime {
             mode: self.mode,
             thread: Mutex::new("thread-fixture".into()),
             closed: AtomicUsize::new(0),
+            rejected: matches!(self.mode, Mode::RejectedFlag)
+                && spec.args == ["app-server", "--stdio", "--help"],
         }))
     }
 }
@@ -106,11 +152,19 @@ impl ProcessHandle for MockHandle {
             Some("turn/start")=>{
                 self.emit(json!({"id":id,"result":{"turn":{"id":"turn-fixture","status":"inProgress"}}}));
                 match self.mode {
-                    Mode::Hold|Mode::IgnoreInterrupt|Mode::Steer=>{},
+                    Mode::Hold|Mode::IgnoreInterrupt|Mode::Steer|Mode::WrongSteer=>{},
+                    Mode::Continued=>{
+                        self.complete("completed");
+                        self.event("turn/started",json!({"turn":{"id":"other-turn"}}));
+                        self.event("item/agentMessage/delta",json!({"itemId":"foreign","delta":"foreign"}));
+                    }
+                    Mode::Command=>{
+                        self.emit(json!({"id":900,"method":"item/commandExecution/requestApproval","params":command_params()}));
+                    }
                     Mode::BadJson=>{let _=self.sender.send(OutputEvent::Line {stream:OutputStream::Stdout,sequence:1,data:b"{".to_vec()});},
                     Mode::Approval|Mode::Permissions=>{
-                        self.event("item/started",json!({"item":{"type":"fileChange","id":"tool-fixture"}}));
-                        self.emit(json!({"id":900,"method":if matches!(self.mode,Mode::Permissions){"item/permissions/requestApproval"}else{"item/fileChange/requestApproval"},"params":{"threadId":*self.thread.lock().unwrap(),"turnId":"turn-fixture","itemId":"tool-fixture"}}));
+                        self.event("item/started",json!({"item":{"type":"fileChange","id":"tool-fixture","changes":patch()}}));
+                        self.emit(json!({"id":900,"method":if matches!(self.mode,Mode::Permissions){"item/permissions/requestApproval"}else{"item/fileChange/requestApproval"},"params":{"threadId":*self.thread.lock().unwrap(),"turnId":"turn-fixture","itemId":"tool-fixture","cwd":"/work","permissions":{"network":{"enabled":true}}}}));
                     }
                     _=>{
                         self.event("item/agentMessage/delta",json!({"itemId":"message-fixture","delta":"ok"}));
@@ -119,8 +173,8 @@ impl ProcessHandle for MockHandle {
                     }
                 }
             }
-            Some("turn/interrupt")=>{self.emit(json!({"id":id,"result":{}}));if matches!(self.mode,Mode::Hold){self.complete("interrupted");}},
-            Some("turn/steer")=>{self.emit(json!({"id":id,"result":{"turnId":"turn-fixture"}}));self.event("item/agentMessage/delta",json!({"itemId":"message-fixture","delta":"steered"}));self.complete("completed");},
+            Some("turn/interrupt")=>{self.emit(json!({"id":id,"result":{}}));if matches!(self.mode,Mode::Hold|Mode::Command){self.complete("interrupted");}},
+            Some("turn/steer")=>{self.emit(json!({"id":id,"result":{"turnId":if matches!(self.mode,Mode::WrongSteer){"other-turn"}else{"turn-fixture"}}}));self.event("item/agentMessage/delta",json!({"itemId":"message-fixture","delta":"steered"}));self.complete("completed");},
             Some("thread/archive")=>self.emit(json!({"id":id,"result":{}})),
             None if id==900=>{let denied=params.is_null()&&request.pointer("/result/decision").and_then(Value::as_str)!=Some("accept");self.event("item/completed",json!({"item":{"type":"fileChange","id":"tool-fixture","status":if denied{"declined"}else{"completed"}}}));self.complete("completed");},
             _=>panic!("unexpected fixture request"),
@@ -138,7 +192,7 @@ impl ProcessHandle for MockHandle {
     }
     async fn wait(&self) -> Result<ExitStatus, RuntimeError> {
         Ok(ExitStatus {
-            code: Some(0),
+            code: Some(i32::from(self.rejected)),
             cause: TerminationCause::Exited,
         })
     }
@@ -220,6 +274,9 @@ async fn listed_defaults_persist_creation_and_fork_without_reclassifying_resume(
         let (adapter, runtime) = configured(Mode::Good, CodexApprovals::Deny);
         let (task, mut context) = inputs();
         context.session.mode = mode;
+        if mode == SessionMode::Capsule {
+            context.session.capsule_version_id = Some("capsule-v1".into());
+        }
         if matches!(mode, SessionMode::Resume | SessionMode::NativeFork) {
             context.session.source_session_id = Some("source-fixture".into());
         }
@@ -246,7 +303,7 @@ async fn listed_defaults_persist_creation_and_fork_without_reclassifying_resume(
 }
 
 #[tokio::test]
-async fn hidden_is_explicitly_unsupported_and_never_starts_a_process() {
+async fn hidden_is_explicitly_unsupported_and_never_starts_a_run() {
     let (adapter, runtime) =
         configured_listing(Mode::Good, CodexApprovals::Deny, CodexVscodeListing::Hidden);
     let capability = adapter
@@ -257,11 +314,12 @@ async fn hidden_is_explicitly_unsupported_and_never_starts_a_process() {
         .unwrap();
     assert_eq!(capability.state, CapabilityState::Unsupported);
     let (task, context) = inputs();
+    let probes = runtime.spawns.load(Ordering::SeqCst);
     assert!(matches!(
         adapter.start_run(&task, &context).await,
         Err(AdapterError::UnsupportedCapability { capability, .. }) if capability == capability_keys::VSCODE_LISTING
     ));
-    assert_eq!(runtime.spawns.load(Ordering::SeqCst), 0);
+    assert_eq!(runtime.spawns.load(Ordering::SeqCst), probes);
     assert!(adapter.owned_thread_ids().is_empty());
 }
 
@@ -309,7 +367,7 @@ async fn detect_reports_common_keys_and_preserves_fixture_judgements() {
     for capability in capabilities.values() {
         assert_eq!(capability.state, CapabilityState::Unverified);
         assert_eq!(capability.evidence_level, EvidenceLevel::MockTested);
-        assert_eq!(capability.provider_version, "fixture-version");
+        assert_eq!(capability.provider_version, "codex-cli 0.164.1");
         assert_eq!(capability.host_id, fixtures::HOST_ID);
     }
 }
@@ -317,23 +375,25 @@ async fn detect_reports_common_keys_and_preserves_fixture_judgements() {
 // Spec §7.1, C3-X1/X2: evidence is scoped to an exact platform/CLI/extension tuple.
 #[tokio::test]
 async fn capability_evidence_matrix_distinguishes_platform_version_and_listing_identity() {
-    let (mut adapter, _) = configured(Mode::Good, CodexApprovals::Deny);
-    Arc::get_mut(&mut adapter.inner)
-        .unwrap()
-        .config
-        .as_mut()
-        .unwrap()
-        .cli_version = "codex-cli 0.164.0-alpha.11.1".into();
-    let config = adapter.config().unwrap();
+    let (adapter, _) = configured(Mode::Good, CodexApprovals::Deny);
+    let mut report = adapter.preflight(fixtures::HOST_ID).await.unwrap();
+    report.cli_version = "codex-cli 0.164.0-alpha.11.1".into();
+    let evidence = builtin_evidence();
     for platform in ["win32-x64", "linux-x64", "darwin-arm64"] {
+        report.host_id = if platform == "linux-x64" {
+            "psyki-nas"
+        } else {
+            "windows-local"
+        }
+        .into();
         let extension = capabilities::ExtensionIdentity {
             id: "openai.chatgpt".into(),
             version: "26.1021.22027".into(),
             platform: platform.into(),
         };
-        let reported = capabilities::with_evidence(
-            config,
-            fixtures::HOST_ID,
+        let reported = capabilities::report(
+            &evidence,
+            &report,
             platform,
             CodexVscodeListing::Listed,
             Some(&extension),
@@ -404,9 +464,9 @@ async fn capability_evidence_matrix_distinguishes_platform_version_and_listing_i
                 ..extension.clone()
             }),
         ] {
-            let caps = capabilities::with_evidence(
-                config,
-                fixtures::HOST_ID,
+            let caps = capabilities::report(
+                &evidence,
+                &report,
                 platform,
                 CodexVscodeListing::Listed,
                 invalid.as_ref(),
@@ -417,10 +477,10 @@ async fn capability_evidence_matrix_distinguishes_platform_version_and_listing_i
             );
         }
     }
-    let (adapter, _) = configured(Mode::Good, CodexApprovals::Deny);
-    let unknown = capabilities::with_evidence(
-        adapter.config().unwrap(),
-        fixtures::HOST_ID,
+    report.host_id = "another-host".into();
+    let unknown = capabilities::report(
+        &evidence,
+        &report,
         "win32-x64",
         CodexVscodeListing::Listed,
         None,
@@ -507,6 +567,15 @@ async fn request_specific_refusals_use_common_keys_and_keep_their_reasons() {
     ));
     adapter.cancel_run(&context.run_id).await.unwrap();
     assert!(check_run_events(&collect(&adapter, &context.run_id).await).is_ok());
+}
+
+fn command_params() -> Value {
+    json!({"threadId":"thread-fixture","turnId":"turn-fixture","itemId":"tool-fixture",
+        "command":"cargo test","cwd":"/work"})
+}
+
+fn patch() -> Value {
+    json!([{"path":"src/main.rs","diff":"+fn main() {}","kind":{"type":"add"}}])
 }
 
 async fn collect(adapter: &CodexAdapter, id: &str) -> Vec<ProviderEvent> {
@@ -759,6 +828,7 @@ fn platform_rules_follow_extension_layout() {
 
 #[path = "tests/environment.rs"]
 mod environment;
+mod phase1;
 
 #[test]
 fn actual_multi_step_usage_is_cumulative_per_run_not_per_thread() {
