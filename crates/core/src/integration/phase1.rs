@@ -54,6 +54,8 @@ pub struct Phase1Options {
     pub settings: Option<Arc<dyn ConfigService>>,
     /// Task MCP 자격 발급 설정. 없으면 Run에 Task MCP를 주입하지 않습니다 (§9.2).
     pub task_mcp: Option<CoreTaskMcpConfig>,
+    /// Provider 승인 요청의 응답 기한. 없으면 [`DEFAULT_APPROVAL_TIMEOUT`](crate::execution::DEFAULT_APPROVAL_TIMEOUT)입니다 (OD-35).
+    pub approval_timeout: Option<std::time::Duration>,
 }
 
 pub struct Phase1Core {
@@ -138,6 +140,9 @@ impl Phase1Core {
             config: HostConfig {
                 project_root: options.project_root.clone(),
                 scratch_dir: options.state_dir.join("scratch"),
+                approval_timeout: options
+                    .approval_timeout
+                    .unwrap_or(crate::execution::DEFAULT_APPROVAL_TIMEOUT),
             },
         });
         let scheduler = Arc::new(TaskScheduler::new(SchedulerDeps {
@@ -161,6 +166,7 @@ impl Phase1Core {
             settings.clone(),
             None,
         ));
+        host.attach_approvals(approvals.clone());
         let validator = Arc::new(LocalValidator::new(LocalValidatorDeps {
             config: LocalValidatorConfig::new(
                 options.project_root.clone(),
@@ -193,6 +199,31 @@ impl Phase1Core {
 
     /// 시작 대조: 미완 의도·Run·잠금을 확인합니다. 결과를 확정할 수 없는 Run은 다시 실행하지 않고 보류합니다.
     pub async fn recover(&self) -> Result<RecoveryReport, String> {
+        // 대기 중이던 Provider 승인 요청은 메모리와 함께 사라졌으므로 기록을 철회합니다 (§4.3, SB-27).
+        let plans = self
+            .store
+            .plans()
+            .map_err(|e| format!("recovery failed: {e:?}"))?;
+        for plan in plans {
+            let approvals = self
+                .store
+                .plan_approvals(&plan.value.id)
+                .map_err(|e| format!("recovery failed: {e:?}"))?;
+            for approval in approvals {
+                if approval.kind == telos_schema::ApprovalKind::Action
+                    && approval.run_id.is_some()
+                    && matches!(
+                        approval.state,
+                        telos_schema::ApprovalState::Pending | telos_schema::ApprovalState::Granted
+                    )
+                {
+                    self.approvals
+                        .revoke(&approval.approval_id, "the core restarted")
+                        .await
+                        .map_err(|e| format!("recovery failed: {e:?}"))?;
+                }
+            }
+        }
         self.scheduler
             .recover()
             .await

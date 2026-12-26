@@ -238,6 +238,7 @@ impl Phase1Daemon {
                 credential_dir: state_dir.join("task-mcp"),
                 command,
             }),
+            approval_timeout: None,
         })
         .await?;
         core.recover().await?;
@@ -252,6 +253,7 @@ impl Phase1Daemon {
             options.project_id.clone(),
             settings,
         ));
+        Phase1Api::watch_provider_approvals(&api);
         let mut config = ApiServerConfig::new(root);
         config.state_base = Some(state_base);
         let server = ApiServer::start(config, api.clone())

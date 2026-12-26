@@ -162,6 +162,49 @@ impl Phase1Api {
         &self.core
     }
 
+    /// Provider 승인 요청이 들어오면, 마스터가 결정할 수 있는 행위일 때 그 Plan의 마스터 Turn을 시작합니다 (§4.3, SB-27).
+    /// 사용자 전용 요청은 `interventions.list`로만 알립니다. API가 사라지면 감시도 끝납니다.
+    pub fn watch_provider_approvals(api: &Arc<Self>) -> tokio::task::JoinHandle<()> {
+        let mut requests = api.core.host.subscribe_approvals();
+        let weak = Arc::downgrade(api);
+        tokio::spawn(async move {
+            loop {
+                let pending = match requests.recv().await {
+                    Ok(pending) => pending,
+                    Err(tokio::sync::broadcast::error::RecvError::Lagged(_)) => continue,
+                    Err(tokio::sync::broadcast::error::RecvError::Closed) => return,
+                };
+                let Some(api) = weak.upgrade() else {
+                    return;
+                };
+                let approvable = api
+                    .core
+                    .policy
+                    .permissions()
+                    .is_ok_and(|p| p.is_master_approvable(&pending.request.action));
+                if !approvable {
+                    continue;
+                }
+                let (Ok(controller), Ok(message_id)) =
+                    (api.controller(&pending.plan_id), new_id("message"))
+                else {
+                    continue;
+                };
+                let target = pending.request.target.as_deref().unwrap_or("-");
+                let text = format!(
+                    "Provider approval request {} from task {} asks for {} on {target}: {}. \
+                     Answer it with answer_action before {}, or use ask_user if the user should decide.",
+                    pending.request.request_id,
+                    pending.task_id,
+                    pending.request.action,
+                    pending.request.summary,
+                    pending.expires_at,
+                );
+                api.spawn_turn(controller, message_id, text);
+            }
+        })
+    }
+
     fn deps(&self) -> PlanDeps {
         self.core.plan_deps()
     }
@@ -415,8 +458,14 @@ impl Phase1Api {
                     created_at: q.created_at,
                 })
                 .collect();
+        let provider_pending = self.core.host.pending_approvals();
         for approval in store.plan_approvals(&p.plan_id).map_err(store_error)? {
-            if approval.state != ApprovalState::Pending {
+            // Provider 승인 요청의 기록은 아래 `provider:` 항목으로 한 번만 보여 줍니다.
+            if approval.state != ApprovalState::Pending
+                || provider_pending
+                    .iter()
+                    .any(|r| r.approval_id.as_deref() == Some(approval.approval_id.as_str()))
+            {
                 continue;
             }
             let summary = match &approval.action {
@@ -440,7 +489,7 @@ impl Phase1Api {
                 created_at: approval.created_at,
             });
         }
-        for pending in self.core.host.pending_approvals() {
+        for pending in provider_pending {
             if pending.plan_id != p.plan_id {
                 continue;
             }
@@ -456,8 +505,8 @@ impl Phase1Api {
                 summary: pending.request.summary,
                 reason,
                 options: vec!["allow".into(), "deny".into()],
-                approval_id: None,
-                expires_at: None,
+                approval_id: pending.approval_id,
+                expires_at: Some(pending.expires_at),
                 created_at: pending.requested_at,
             });
         }
@@ -478,15 +527,39 @@ impl Phase1Api {
         };
         // 마스터에게 알릴 Plan과 문장입니다. Provider 요청은 실행 중인 Run이 바로 이어 가므로 알리지 않습니다.
         let notify: Option<(String, String)>;
-        if let Some(request_id) = p.intervention_id.strip_prefix(PROVIDER_PREFIX) {
+        // Provider 요청은 `provider:<요청 ID>`나 그 승인 기록 ID로 답할 수 있습니다.
+        let provider_request = match p.intervention_id.strip_prefix(PROVIDER_PREFIX) {
+            Some(request_id) => Some(request_id.to_owned()),
+            None => self
+                .core
+                .host
+                .pending_approvals()
+                .into_iter()
+                .find(|r| r.approval_id.as_deref() == Some(p.intervention_id.as_str()))
+                .map(|r| r.request.request_id),
+        };
+        if let Some(request_id) = provider_request {
             let InterventionAnswer::Approval { answer } = &p.answer else {
                 return Err(wrong_answer());
             };
+            let known = self
+                .core
+                .host
+                .pending_approvals()
+                .iter()
+                .any(|r| r.request.request_id == request_id);
             self.core
                 .host
-                .answer_approval(request_id, *answer)
+                .answer_approval(&request_id, ApprovalActor::User, *answer)
                 .await
-                .map_err(|message| api_error(ApiErrorCode::NotFound, &message))?;
+                .map_err(|message| {
+                    let code = if known {
+                        ApiErrorCode::Conflict
+                    } else {
+                        ApiErrorCode::NotFound
+                    };
+                    api_error(code, &message)
+                })?;
             notify = None;
         } else if let Some(question) =
             questions::get(store.as_ref(), &p.intervention_id).map_err(store_error)?

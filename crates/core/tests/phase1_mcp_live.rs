@@ -167,6 +167,7 @@ async fn real_worker_reports_through_task_mcp() {
                 credential_dir: state_dir.join("task-mcp"),
                 command: env!("CARGO_BIN_EXE_telos-weaver").into(),
             }),
+            approval_timeout: None,
         })
         .await
         .unwrap(),
