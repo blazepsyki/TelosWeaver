@@ -1,10 +1,41 @@
-// Read-only observation and replay of a known Run (Spec §15/17).
+// Read-only observation and replay of a known Run (Spec §15/17; UI-02, OPS-02).
 import { CoreClient, ConnectionError, record } from "./client";
 import type { ApiNotification } from "./generated/ApiNotification";
 import type { ProviderEvent } from "./generated/ProviderEvent";
 import { eventKinds } from "./generated/eventKinds";
 
 export const EVENT_SCHEMA_VERSION = "0.2";
+
+/** Run 정규화 이벤트를 출력 창 한 줄로 정리합니다 (UI-02, SAFE-04). */
+export function formatRunEvent(event: ProviderEvent): string {
+  const payload = record(event.payload) ? event.payload : {};
+  const parts: string[] = [];
+  if (typeof payload.channel === "string" && payload.channel) {
+    parts.push(`[${payload.channel}]`);
+  }
+  if (typeof payload.toolName === "string" && payload.toolName) {
+    parts.push(`tool=${payload.toolName}`);
+  }
+  if (typeof payload.action === "string" && payload.action) {
+    parts.push(`action=${payload.action}`);
+  }
+  if (typeof payload.status === "string" && payload.status) {
+    parts.push(`status=${payload.status}`);
+  }
+  if (typeof payload.code === "string" && payload.code) {
+    parts.push(`code=${payload.code}`);
+  }
+  if (typeof payload.exitCode === "number") {
+    parts.push(`exit=${payload.exitCode}`);
+  }
+  if (typeof payload.text === "string" && payload.text) {
+    parts.push(payload.text);
+  } else if (typeof payload.message === "string" && payload.message) {
+    parts.push(payload.message);
+  }
+  const detail = parts.join(" ");
+  return `[Run ${event.runId}] #${event.sequence} ${event.kind}${detail ? `: ${detail}` : ""}`;
+}
 
 export class RunFeed {
   private id: string | undefined;

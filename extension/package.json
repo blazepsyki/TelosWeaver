@@ -38,6 +38,55 @@
         "title": "TelosWeaver: Core 실행 파일 선택"
       },
       {
+        "command": "telosWeaver.createPlan",
+        "title": "TelosWeaver: 새 Plan 만들기",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "telosWeaver.openPlan",
+        "title": "TelosWeaver: Plan 열기 (ID 입력)",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "telosWeaver.removePlan",
+        "title": "TelosWeaver: 목록에서 Plan 제거"
+      },
+      {
+        "command": "telosWeaver.sendPlanMessage",
+        "title": "TelosWeaver: Plan에 메시지 보내기",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "telosWeaver.cancelPlan",
+        "title": "TelosWeaver: Plan 취소",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "telosWeaver.inspectTask",
+        "title": "TelosWeaver: Task 상세 보기",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "telosWeaver.cancelTask",
+        "title": "TelosWeaver: Task 취소",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "telosWeaver.openArtifact",
+        "title": "TelosWeaver: Artifact / Diff 열기",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "telosWeaver.listInterventions",
+        "title": "TelosWeaver: 사용자 개입 목록 보기",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
+        "command": "telosWeaver.answerIntervention",
+        "title": "TelosWeaver: 사용자 개입 응답",
+        "enablement": "isWorkspaceTrusted"
+      },
+      {
         "command": "telosWeaver.watchRun",
         "title": "TelosWeaver: Run 출력 구독",
         "enablement": "isWorkspaceTrusted"
@@ -47,6 +96,67 @@
         "title": "TelosWeaver: 출력 보기"
       }
     ],
+    "menus": {
+      "view/title": [
+        {
+          "command": "telosWeaver.createPlan",
+          "when": "view == telosWeaver.status && isWorkspaceTrusted",
+          "group": "navigation@1"
+        },
+        {
+          "command": "telosWeaver.refresh",
+          "when": "view == telosWeaver.status && isWorkspaceTrusted",
+          "group": "navigation@2"
+        },
+        {
+          "command": "telosWeaver.showOutput",
+          "when": "view == telosWeaver.status",
+          "group": "navigation@3"
+        }
+      ],
+      "view/item/context": [
+        {
+          "command": "telosWeaver.sendPlanMessage",
+          "when": "view == telosWeaver.status && viewItem == telosPlan && isWorkspaceTrusted",
+          "group": "1_plan@1"
+        },
+        {
+          "command": "telosWeaver.listInterventions",
+          "when": "view == telosWeaver.status && viewItem == telosPlan && isWorkspaceTrusted",
+          "group": "1_plan@2"
+        },
+        {
+          "command": "telosWeaver.cancelPlan",
+          "when": "view == telosWeaver.status && viewItem == telosPlan && isWorkspaceTrusted",
+          "group": "2_cancel@1"
+        },
+        {
+          "command": "telosWeaver.removePlan",
+          "when": "view == telosWeaver.status && viewItem == telosPlan",
+          "group": "3_view@1"
+        },
+        {
+          "command": "telosWeaver.inspectTask",
+          "when": "view == telosWeaver.status && viewItem == telosTask && isWorkspaceTrusted",
+          "group": "1_task@1"
+        },
+        {
+          "command": "telosWeaver.openArtifact",
+          "when": "view == telosWeaver.status && viewItem == telosTask && isWorkspaceTrusted",
+          "group": "1_task@2"
+        },
+        {
+          "command": "telosWeaver.cancelTask",
+          "when": "view == telosWeaver.status && viewItem == telosTask && isWorkspaceTrusted",
+          "group": "2_cancel@1"
+        },
+        {
+          "command": "telosWeaver.watchRun",
+          "when": "view == telosWeaver.status && viewItem == telosRun && isWorkspaceTrusted",
+          "group": "1_run@1"
+        }
+      ]
+    },
     "views": {
       "explorer": [
         {
