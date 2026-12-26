@@ -66,6 +66,7 @@
 
 - 상태는 `LOCALAPPDATA`(Windows) 또는 `XDG_STATE_HOME`(Linux)의 `telos-weaver/<프로젝트 키>`, 설정은 `APPDATA` 또는 `XDG_CONFIG_HOME`의 `telos-weaver/config.toml`입니다.
 - 세 Provider CLI를 확장에서 찾아 Adapter를 만들고 시작 대조 뒤 Local API를 엽니다. Task MCP 자격에는 그 Local API 주소를 넣습니다.
+- CLI 탐지는 실행 파일 전체의 SHA-256과 버전 확인을 포함하므로 세 Provider를 동시에 탐지합니다. 개발 빌드에서는 `sha2`를 최적화해 컴파일합니다(`[profile.dev.package.sha2]`). 최적화 전에는 데몬 준비에 NAS 기준 40초 넘게 걸렸습니다. 지금은 Windows 4.6초, NAS 5.9초입니다.
 - 마스터는 설정 `master.provider`·`master.model`, Worker 틀은 같은 Provider의 `providers.<id>.models` 첫 모델입니다. 프로젝트가 Git 저장소면 Task별 Git Worktree 쓰기, 아니면 Workspace 없는 읽기 전용입니다.
 
 ## 3. Stub·미지원·미검증
@@ -84,7 +85,9 @@
 | `cargo test -p telos-core --test phase1_api` | 2026-12-27 | Windows 11 x64 / Psyki-HOME | 실패 0개 | 3개 통과 | 0 | 통합, 실제 Named Pipe·저장소, Fake Provider |
 | `cargo test -p telos-core --test host_api --test phase0_g1 --test phase0_g2` | 2026-12-27 | 동일 | Phase 0 API 회귀 없음 | 7개 통과(나머지는 실환경 무시) | 0 | 회귀 |
 | `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all` | 2026-12-27 | Windows 11 x64 / Psyki-HOME | 회귀·경고 없음 | 414개 통과, 실패 0개, 무시 60개. clippy 통과 | 0 | 워크스페이스 회귀 |
-| (LINUX) | | | | | | |
+| `cargo test --workspace` (Phase 1 데몬 수정 후 재실행) | 2026-12-27 | Windows 11 x64 / Psyki-HOME | 회귀 없음 | 414개 통과, 실패 0개, 무시 60개. clippy 통과 | 0 | 워크스페이스 회귀(`9659897`) |
+| `cargo test --offline --workspace`, `cargo clippy --offline --workspace --all-targets -- -D warnings`, `cargo fmt --all --check` | 2026-12-27 | Linux x64 / Psyki-NAS | 회귀·경고 없음 | 414개 통과, 실패 0개, 무시 62개. clippy 통과, fmt 차이 없음 | 0 | 워크스페이스 회귀(`9659897`) |
+| `cargo test --offline -p telos-core --test host_linux -- --ignored` | 2026-12-27 | Linux x64 / Psyki-NAS | 실제 Phase 1 데몬 연결·권한·정리 | 1개 통과. 준비 5,858 ms, `1.0` hello `client` 범위, health에 세 Provider `ok`. 첫 실행(`bc620c6`)은 준비 10초 한도 초과로 실패했고, 탐지 속도 수정과 한도 60초 조정 뒤 통과 | 0 | 실환경 데몬(모델 호출 없음) |
 
 | 시험 | 확인 |
 |---|---|
