@@ -1,7 +1,7 @@
 # TelosWeaver — 범용 멀티 에이전트 오케스트레이터 설계 및 기능 명세 (v1.5)
 
 > **프로젝트명:** TelosWeaver (`telos-weaver`)  
-> **문서 버전:** 1.5 (개정 1.5.24)  
+> **문서 버전:** 1.5 (개정 1.5.25)  
 > **작성일:** 2026-10-23  
 > **수정일:** 2026-12-27  
 > **문서 유형:** 제품 범위·아키텍처·실행 계약·기능 요구사항·개발 및 검증 계획  
@@ -57,6 +57,7 @@
 | v1.5.22 | 2026-12-27 | Claude 실행 중 승인은 실행 설정으로 켜며 기본은 끔(OD-36), 마스터 알림 문장에 남은 시간(§4.3) |
 | v1.5.23 | 2026-12-27 | 저장 전 비밀정보 마스킹의 Phase 1 범위와 방식: Provider 이벤트·검증 명령 로그, Core가 아는 비밀 값과 흔한 형식, `[masked:<종류>]` 표시(§15.1, SAFE-04, OD-37) |
 | v1.5.24 | 2026-12-27 | Phase 1 RN: `rn.send`의 대상(같은 Host의 CLI 메일함, `pull`), 최초 접수 시각 저장과 기한 고정, 발신자·멱등 키 Digest로 정하는 RN ID(§12.2). 독립 설치 도구의 소유 기록·Backup·Diff·복원 조건(§12.3). Phase 1 Daemon은 Host 설정 `rnExecutable`이 있을 때 RN을 띄움(§12.3, PH1-RN) |
+| v1.5.25 | 2026-12-27 | Task MCP 호출에는 Provider 쪽 승인을 따로 받지 않음: Codex는 주입한 서버에만 `default_tools_approval_mode = "approve"`, Claude는 `mcp__<서버>` 허용. 권한은 Core가 Run 자격·범위로 검사(§9.2, OD-38) |
 
 ## 목차
 
@@ -831,7 +832,7 @@ MCP 인자의 Task ID만으로 호출자를 신뢰하지 않습니다. Core가 �
 
 **도구 계약(H0 계약 `mcp`):** `delegate_task`는 권한·예산·완료 정책 Profile을 입력으로 받지 않고 Core가 부모의 남은 범위 안에서 정합니다. 등록은 항상 비동기이며 `waitForResult`가 참이면 호출자를 `WaitingChild`로 둡니다. `report_task_result`는 Workspace 안 파일 경로 또는 본문으로 출력을 보고하고, Core가 경로 범위·소유권·출력 계약을 검사해 불변 Artifact로 등록합니다. `cancel_task`의 접수와 실제 정지는 구분합니다. Run 단위 허용 범위(Project·Plan·호출 Task/Run·허용 도구·남은 자식 수·만료)는 Core만 보관하며, 연결 자격 파일은 현재 사용자만 읽을 수 있게 만들고 Run 종료 때 폐기합니다. 지금 실행할 수 없는 위임은 `unavailable` 오류로 즉시 거부하고 무한 대기하지 않습니다. Adapter에는 `RunContext.taskMcp`(서버 이름·명령·자격 파일 경로)로 전달합니다.
 
-**Task MCP 구현(PH1-MCP):** Core는 Run을 시작할 때 상태 디렉터리 `task-mcp/<Run ID>.json`에 연결 자격(`endpoint`·`protocolVersion`·`runId`·32바이트 임의 토큰)을 현재 사용자 전용으로 쓰고, Run이 끝나면 파일과 토큰을 함께 폐기합니다. 폐기된 자격의 연결과 새 연결은 `unauthenticated`입니다. 서버 이름은 `telos`, 명령은 Core 실행 파일의 `task-mcp` 하위 명령입니다. 바꾸는 도구(`delegate_task`·`cancel_task`·`report_task_result`)는 `(Run ID, 멱등 키)` 범위로 멱등하며, 같은 키에 다른 인자는 충돌로 거부합니다. `cancel_task`는 호출 Run의 Task가 위임한 자손만 대상으로 하고 그 밖은 `out_of_scope`입니다. `report_task_result`는 출력을 등록하면서 보고 전체를 `task-report` JSON Artifact로 남기고, Run 종료 때 출력 수집은 이미 보고된 이름을 다시 등록하지 않으며 `task-report`는 출력 계약 개수에 넣지 않습니다. stdio 하위 명령은 MCP `initialize`·`ping`·`tools/list`·`tools/call`을 처리하고, 도구 입력 Schema는 공통 Schema의 `Mcp*Input`에서 가져옵니다. 도구 오류는 `isError` 결과로, 모르는 도구는 JSON-RPC `-32602`로 답합니다.
+**Task MCP 구현(PH1-MCP):** Core는 Run을 시작할 때 상태 디렉터리 `task-mcp/<Run ID>.json`에 연결 자격(`endpoint`·`protocolVersion`·`runId`·32바이트 임의 토큰)을 현재 사용자 전용으로 쓰고, Run이 끝나면 파일과 토큰을 함께 폐기합니다. 폐기된 자격의 연결과 새 연결은 `unauthenticated`입니다. 서버 이름은 `telos`, 명령은 Core 실행 파일의 `task-mcp` 하위 명령입니다. 바꾸는 도구(`delegate_task`·`cancel_task`·`report_task_result`)는 `(Run ID, 멱등 키)` 범위로 멱등하며, 같은 키에 다른 인자는 충돌로 거부합니다. `cancel_task`는 호출 Run의 Task가 위임한 자손만 대상으로 하고 그 밖은 `out_of_scope`입니다. `report_task_result`는 출력을 등록하면서 보고 전체를 `task-report` JSON Artifact로 남기고, Run 종료 때 출력 수집은 이미 보고된 이름을 다시 등록하지 않으며 `task-report`는 출력 계약 개수에 넣지 않습니다. stdio 하위 명령은 MCP `initialize`·`ping`·`tools/list`·`tools/call`을 처리하고, 도구 입력 Schema는 공통 Schema의 `Mcp*Input`에서 가져옵니다. 도구 오류는 `isError` 결과로, 모르는 도구는 JSON-RPC `-32602`로 답합니다. Task MCP 도구 호출에는 Provider 쪽 승인을 따로 받지 않습니다. 권한은 Core가 Run 자격·허용 도구·범위로 검사하기 때문입니다. Codex는 주입한 서버 정의에만 `default_tools_approval_mode = "approve"`를 주고(CLI 0.180부터 MCP 호출마다 승인을 묻습니다), Claude는 `mcp__<서버>`를 허용 도구에 넣습니다(v1.5.25, OD-38).
 
 ### 9.3 동기 대기와 교착 방지
 

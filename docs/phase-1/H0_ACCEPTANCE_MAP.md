@@ -9,7 +9,7 @@ Spec §19.6.2와 배정표 §5에 따라 §18의 P0 항목·혼합 단계 항목
 - 시험 경로는 각 작업의 독점 경로 규칙(`crates/core/tests/<모듈>_*.rs`, Adapter·Extension·RN은 각 경로)을 따릅니다. E2E는 `crates/core/tests/phase1/`(INTEGRATION)에 둡니다.
 
 
-**H3 결과 표기(2026-12-27, `claude-opus-5.5/session-c9336d2c`):** 기준은 `master` `dad043c`의 워크스페이스 회귀(Windows·Linux 각 Rust 443개 통과, 실패 0개)와 실제 Provider 시험 증거([H3 E2E](evidence/PH1-INTEGRATION/H3_E2E.md) 등)입니다. "C·I W·L"은 그 시험이 두 Host 회귀에 들어 있고 통과했다는 뜻이고, "E W"는 실제 CLI·확장으로 Windows에서 통과했다는 뜻입니다. **충족**은 표의 수준·환경을 모두 채운 것, **충족(W)**은 Windows 실환경까지 채우고 다른 필수 환경이 남은 것, **부분**은 일부 수준·환경만 채운 것, **미충족**은 구현이 없는 것입니다. 돌리지 않은 시험은 통과로 적지 않았습니다.
+**H3 결과 표기(2026-12-27, `claude-opus-5.5/session-c9336d2c`):** 기준은 `master` `dad043c`의 워크스페이스 회귀(Windows·Linux 각 Rust 443개 통과, 실패 0개)와 실제 Provider 시험 증거([H3 E2E](evidence/PH1-INTEGRATION/H3_E2E.md) 등)입니다. "C·I W·L"은 그 시험이 두 Host 회귀에 들어 있고 통과했다는 뜻이고, "E W"는 실제 CLI·확장으로 Windows에서 통과했다는 뜻입니다. **충족**은 표의 필수 수준·환경을 모두 채운 것(필수가 아닌 환경의 미실행은 적어 둠), **부분**은 일부 수준·환경만 채운 것, **미검증**은 화면 확인이 남은 것, **미충족**은 구현이 없는 것입니다. 2026-12-27 PH1-RN·Codex 실환경 반영 때 "충족(W)" 표기를 이 기준으로 바로잡았습니다. 돌리지 않은 시험은 통과로 적지 않았습니다.
 
 ## 1. §18 요구사항
 
@@ -18,19 +18,19 @@ Spec §19.6.2와 배정표 §5에 따라 §18의 P0 항목·혼합 단계 항목
 | ID | P0 범위 | 담당 | 수준 | 환경 | 결과 (H3) |
 |---|---|---|---|---|---|
 | TASK-01 | Task 생성·수정·조회·취소, Revision | SCHED, PERSIST, HOST | C·I | W | 충족. C·I W·L: `scheduler_tasks`(registration_*), `persistence_store::conditional_writes_follow_versions`, `master_controller::request_cancel_cancels_the_task_run` |
-| TASK-02 | Task별 Provider/Model/Role, 시작 전 검사 | SCHED, CONFIG, 세 Provider | C·I·E | W | 부분. C·I W·L: `master_validation::create_tasks_permission_and_limit_violations_are_rejected`, `host_executor::policy_rejects_runs_outside_the_configured_ceiling`, `config_layers::provider_switch_never_inherits_an_unrelated_model`. E W: Claude·Agy Worker(`phase1::e2e01`, `phase1_mcp_live`). Codex Phase 1 실환경 미실행 |
+| TASK-02 | Task별 Provider/Model/Role, 시작 전 검사 | SCHED, CONFIG, 세 Provider | C·I·E | W | 충족. C·I W·L: `master_validation::create_tasks_permission_and_limit_violations_are_rejected`, `host_executor::policy_rejects_runs_outside_the_configured_ceiling`, `config_layers::provider_switch_never_inherits_an_unrelated_model`. E W: Claude·Agy Worker(`phase1::e2e01`, `phase1_mcp_live`). E W·L: Codex Worker(`phase1_mcp_live` `TELOS_H1_PROVIDER=codex`, `phase1::coding_*` `TELOS_E2E_CODER=codex:…`, Codex `gpt-6-luna`(OD-38)) |
 | TASK-03 | Provider/Host별 큐·동시성 상한 | SCHED | C·I | W | 충족. C·I W·L: `scheduler_runs::concurrency_limit_queues_requests_in_order`, `phase1_h2`(마스터 Turn은 상한 밖, OD-34) |
 | TASK-05 | 의존·순환 검사 (P1 DAG 병렬 제외) | SCHED | C | W | 충족. C W·L: `scheduler_tasks::registration_checks_dependencies_and_cycles`, `master_validation::create_tasks_tree_and_dependency_checks` |
 | TASK-06 | 실패 분류·Timeout·재시도·취소·최종 상태 | SCHED, HOST | C·I | W | 충족. C·I W·L: `scheduler_runs`(failures_retry_only_within_the_limit, run_timeout_stops_the_run_and_counts_as_failure, cancel_wins_over_a_late_success, rejected_start_and_lost_start_response_differ), `host_execution`(cancel_*) |
-| TASK-09 | 코딩·비코딩 Task를 같은 기본 모델로 실행 | MASTER, SCHED, INTEGRATION | I·E | W·L | 부분. I·E W: 같은 마스터 모델(Claude `haiku`)로 비코딩 `phase1::e2e01`·코딩 `phase1::coding_worktree_command_diff_complete` 통과. L 실환경 미실행(NAS Provider 재로그인 필요) |
+| TASK-09 | 코딩·비코딩 Task를 같은 기본 모델로 실행 | MASTER, SCHED, INTEGRATION | I·E | W·L | 부분. I·E W: 같은 마스터 모델(Claude `haiku`)로 비코딩 `phase1::e2e01`·코딩 `phase1::coding_worktree_command_diff_complete` 통과. L: Codex 마스터로 코딩 `phase1::coding_*` 통과. L 비코딩 E2E는 미실행(`e2e01`은 Claude·Agy 필요, NAS 재로그인 필요) |
 | TASK-10 | 기본 Workspace·권한·출력 계약 (P1 확장 Profile 제외) | SCHED, WORKSPACE, ARTIFACT, MASTER | C·I | W | 충족. C·I W·L: `workspace_modes`, `artifact_outputs::output_contract_check_reports_each_problem`, `host_executor::missing_required_outputs_fail_the_run` |
-| MASTER-01 | 마스터 Provider 선택, 구조화 결정 검증 | MASTER, CONFIG | C·I·E | W | 부분. C·I W·L: `master_controller`(malformed_*, master_output_parsing_is_strict), `master_validation`. E W: Claude 마스터(`phase1_h1`, `phase1::*`). Codex·Agy 마스터 실환경 미실행 |
-| MASTER-02 | 위임·Worker 요청·검증·재작업·통합 총괄 | MASTER, SCHED, VALIDATION | I·E | W | 충족(W). I W·L: `phase1_h2::validation_rework_and_completion_follow_master_decisions`. E W: `phase1::e2e01`·`coding_*`(위임·검증·완료), `e2e14`(재작업) |
+| MASTER-01 | 마스터 Provider 선택, 구조화 결정 검증 | MASTER, CONFIG | C·I·E | W | 충족. C·I W·L: `master_controller`(malformed_*, master_output_parsing_is_strict), `master_validation`. E W: Claude 마스터(`phase1_h1`, `phase1::*`). E W·L: Codex 마스터(`phase1::coding_worktree_command_diff_complete`, `TELOS_E2E_MASTER=codex:gpt-6-luna`). Agy 마스터 실환경 미실행(필수 아님) |
+| MASTER-02 | 위임·Worker 요청·검증·재작업·통합 총괄 | MASTER, SCHED, VALIDATION | I·E | W | 충족. I W·L: `phase1_h2::validation_rework_and_completion_follow_master_decisions`. E W: `phase1::e2e01`·`coding_*`(위임·검증·완료), `e2e14`(재작업) |
 | MASTER-03 | 권한 안의 판단과 사용자 개입 구분 | MASTER, HOST, EXT | C·I | W | 충족. C·I W·L: `phase1_h2`(ask_user_*, provider_approval_*), `validation_approvals::approval_user_only_rejects_master_and_enforces_master_approvable_actions`. E W: `phase1::e2e14`. UI 부분은 UI-03 |
 | MASTER-04 | Epoch·중복 차단·안전 보류 (P1 자동 재개 제외) | MASTER, PERSIST, SCHED | C·I | W | 충족. C·I W·L: `master_controller::late_decisions_from_old_master_runs_or_epochs_are_rejected`, `master_plan::decisions_from_stale_runs_or_epochs_are_rejected`, `scheduler_tasks::stale_or_held_master_cannot_change_tasks` |
 | MASTER-05 | 마스터 사용량·예산을 Plan에 포함 | MASTER, CONTEXT | C·I | W | 충족. C·I W·L: `phase1_h2::validation_rework_and_completion_follow_master_decisions`(마스터·Worker 사용량이 Plan 사용량에 포함), `host_executor::worker_run_records_events_usage_and_outputs` |
-| AGENT-01 | Provider/Model/Role 분리, 같은 역할의 Provider 교체 | 세 Provider, SCHED | I·E | W | 부분. I W·L: `phase1_h2`(Task별 Provider). E W: Claude·Agy 교체(`phase1_mcp_live`의 `TELOS_H1_PROVIDER`, `phase1::e2e01`). Codex 미실행 |
-| AGENT-02 | 세 Provider 신규 Managed Run의 공통 결과·오류 | CODEX, CLAUDE, AGY | C·E | W·L | 부분. C W·L: Adapter 시험(`claude_adapter`·`agy_adapter`·Codex 단위). E: Claude·Agy Windows 실환경(PH1-CLAUDE·PH1-AGY 증거), Codex Windows·Linux 15개 중 14개(PH1-CODEX 증거). Claude·Agy Linux 실환경 미검증 |
+| AGENT-01 | Provider/Model/Role 분리, 같은 역할의 Provider 교체 | 세 Provider, SCHED | I·E | W | 충족. I W·L: `phase1_h2`(Task별 Provider). E W: Claude·Agy 교체(`phase1_mcp_live`의 `TELOS_H1_PROVIDER`, `phase1::e2e01`). E W·L: Codex로 교체(`phase1_mcp_live`, `phase1::coding_*`) |
+| AGENT-02 | 세 Provider 신규 Managed Run의 공통 결과·오류 | CODEX, CLAUDE, AGY | C·E | W·L | 부분. C W·L: Adapter 시험(`claude_adapter`·`agy_adapter`·Codex 단위). E: Claude·Agy Windows 실환경(PH1-CLAUDE·PH1-AGY 증거), Codex Windows·Linux 15개 중 14개(PH1-CODEX 증거), Codex Phase 1 Task MCP·코딩 E2E W·L(OD-38 수정 뒤). Claude·Agy Linux 실환경 미검증 |
 | AGENT-03 | 필수 Capability 탐지 (P1 상세 진단 제외), 판정 기준(이월 P1-1) | 세 Provider, CONTRACT | C·E | W·L | 부분. C W·L: `detect_*`·`preflight_*`·`removed_option_makes_dependent_capabilities_unverified`. E W: `env_preflight_passes_and_capabilities_follow_the_evidence`(Claude·Agy). Linux 사전 점검 실환경은 Codex만 |
 | AGENT-05 | 확장 대화 목록 표시 `listed`/`hidden`, 판정 근거, 이중 조작 방지 | 세 Provider, CONFIG | E | W·R | 부분. E W: `claude_environment::env_vscode_listing`, `agy_environment::env_vscode_listing_summaries_and_workspace_filter`, 실제 Worker 세션이 확장 목록에 남는지(OD-23 사용자 확인 대기). R 미검증 |
 
@@ -39,25 +39,25 @@ Spec §19.6.2와 배정표 §5에 따라 §18의 P0 항목·혼합 단계 항목
 | ID | P0 범위 | 담당 | 수준 | 환경 | 결과 (H3) |
 |---|---|---|---|---|---|
 | SESS-01 | 내부 ID·Native Session·Turn·Run 관계 저장 | PERSIST, SCHED | C·I | W | 충족. C·I W·L: `persistence_store::remaining_records_round_trip`, `master_plan::master_delegates_to_a_worker_and_survives_restart` |
-| SESS-02 | 실시간 이벤트·오류·도구·종료 분리 | HOST, 세 Provider | C·E | W | 충족(W). C W·L: Adapter 스트림 시험(`completed_run_maps_stream_*`, `invalid_stream_line_is_a_protocol_error_not_a_message`), `host_executor::invalid_event_sequences_are_interrupted`. E W: `phase1::*` 이벤트 저장 |
+| SESS-02 | 실시간 이벤트·오류·도구·종료 분리 | HOST, 세 Provider | C·E | W | 충족. C W·L: Adapter 스트림 시험(`completed_run_maps_stream_*`, `invalid_stream_line_is_a_protocol_error_not_a_message`), `host_executor::invalid_event_sequences_are_interrupted`. E W: `phase1::*` 이벤트 저장 |
 | SESS-03 | 확정 상태·결과 영속화와 UI 재접속 조회 | PERSIST, HOST, EXT | I·E | W·R | 부분. I W·L: `host_executor::restart_keeps_results_and_holds_unfinished_runs`. E W: `phase1_h1` 재시작 A, 확장 `test:core`(W·L)·`test:host`(W). R 미검증 |
 | SESS-05 | 유실·불명 상태 탐지 (P1 재연결 제외) | PERSIST, SCHED, HOST | C·I | W | 충족. C·I W·L: `scheduler_recovery`(8개) |
 | SESS-06 | 기본 Capsule로 계약·자료 전달 | CONTEXT | C·I | W | 충족. C·I W·L: `context_snapshot::capsule_requests_use_the_stored_version`, `scheduler_runs::capsule_runs_carry_the_stored_capsule_version`. E W: `phase1::e2e01`(기본 Capsule) |
-| SESS-07 | Provider 간 Capsule 인계 (P1 고도화 제외) | CONTEXT, 세 Provider | I·E | W | 충족(W). E W: `phase1::e2e01`(Claude → Agy 입력 인계, Agy 포크 → Capsule). I W·L: `context_snapshot::unusable_resume_falls_back_to_a_stored_capsule` |
+| SESS-07 | Provider 간 Capsule 인계 (P1 고도화 제외) | CONTEXT, 세 Provider | I·E | W | 충족. E W: `phase1::e2e01`(Claude → Agy 입력 인계, Agy 포크 → Capsule). I W·L: `context_snapshot::unusable_resume_falls_back_to_a_stored_capsule` |
 | CTX-01 | 실행 전 지침·입력·환경·설정 Snapshot 고정 | CONTEXT, CONFIG | C·I | W | 충족. C·I W·L: `context_snapshot::snapshot_pins_instructions_environment_git_and_config`, `host_executor::configuration_drift_after_the_snapshot_blocks_the_start` |
 | CTX-02 | 필수 입력 누락·충돌의 실패·질문·제한 실행 구분 | CONTEXT, MASTER | C·I | W | 충족. C·I W·L: `context_snapshot::inputs_are_pinned_and_missing_inputs_block`, `scheduler_runs::blocking_input_issue_holds_the_task`, `artifact_inputs::missing_or_unaccepted_outputs_block`, `phase1_h2::ask_user_*` |
 | CTX-03 | 출처·불확실성 표시 (P1 EvidenceRef 제외) | CONTEXT | C | W | 충족. C W·L: `context_snapshot::snapshot_pins_instructions_environment_git_and_config`(지침 출처·Digest, 가정) |
 | CTX-04 | 외부 콘텐츠와 지침의 신뢰 경계 | CONTEXT | C·I | W | 충족. C·I W·L: `context_snapshot::prompt_separates_instructions_from_material` |
 | FORK-01 | 네 전략 계약·Capability·PoC 결과 표기 (Native Fork는 PoC 결과만) | CONTEXT, 세 Provider | C·E | W | 부분. C W·L: `claude_adapter::native_fork_passes_resume_and_fork_flags`, `agy_adapter::resume_builds_conversation_flag_and_native_fork_is_unsupported`. E W: `env_resume_and_fork`(Claude), `env_resume_and_fork_rejection`(Agy), Codex W·L. Claude·Agy Linux 미검증 |
 | FORK-03 | 미지원·실패 시 명시적 대체, Workspace·권한 경계 | CONTEXT, SCHED | C·I | W | 충족. C·I W·L: `scheduler_runs::session_strategy_is_checked_and_fallback_is_applied`, `context_snapshot::unusable_resume_falls_back_to_a_stored_capsule`. E W: `phase1::e2e01`(다른 Provider 포크 거부, 미지원 포크 → Capsule) |
-| FORK-04 | 전체 사용량 기록 (P1 전략 비교 제외) | CONTEXT, 세 Provider | C·I·E | W | 충족(W). C·I W·L: `phase1_h2`(Plan 사용량), `host_executor::worker_run_records_events_usage_and_outputs`. E W: `phase1::e2e01` 사용량 기록 14건(값 비교는 P1 E2E-15) |
+| FORK-04 | 전체 사용량 기록 (P1 전략 비교 제외) | CONTEXT, 세 Provider | C·I·E | W | 충족. C·I W·L: `phase1_h2`(Plan 사용량), `host_executor::worker_run_records_events_usage_and_outputs`. E W: `phase1::e2e01` 사용량 기록 14건(값 비교는 P1 E2E-15) |
 
 ### 1.3 위임·통신 (§18.3)
 
 | ID | P0 범위 | 담당 | 수준 | 환경 | 결과 (H3) |
 |---|---|---|---|---|---|
-| DELEG-01 | 다른 Provider의 제한된 하위 Task 생성과 ID 반환 | MCP, SCHED, 세 Provider | C·I·E | W·L | 충족(W). C·I W·L: `scheduler_runs::delegation_runs_the_child_and_wakes_the_waiting_parent`, `phase1_api::stdio_bridge_lists_tools_and_relays_calls`. E W: `phase1_mcp_live::real_worker_delegates_a_child_through_task_mcp`(실제 Worker가 `delegate_task`로 자식 등록, 자식 실행 완료), `real_worker_reports_through_task_mcp`. L 실환경 미실행 |
-| DELEG-02 | 비동기 결과 조회, 계약·결과 Version 연결 | MCP, ARTIFACT | C·I | W | 충족(W). C·I W·L: `artifact_inputs::task_output_binding_uses_the_accepted_result`. E W: `phase1_mcp_live`(`report_task_result` → `task-report` Artifact) |
+| DELEG-01 | 다른 Provider의 제한된 하위 Task 생성과 ID 반환 | MCP, SCHED, 세 Provider | C·I·E | W·L | 충족. C·I W·L: `scheduler_runs::delegation_runs_the_child_and_wakes_the_waiting_parent`, `phase1_api::stdio_bridge_lists_tools_and_relays_calls`. E W: `phase1_mcp_live::real_worker_delegates_a_child_through_task_mcp`(실제 Worker가 `delegate_task`로 자식 등록, 자식 실행 완료), `real_worker_reports_through_task_mcp`. E W·L: Codex Worker의 위임(`real_worker_delegates_a_child_through_task_mcp`, Codex `gpt-6-luna`(OD-38)) |
+| DELEG-02 | 비동기 결과 조회, 계약·결과 Version 연결 | MCP, ARTIFACT | C·I | W | 충족. C·I W·L: `artifact_inputs::task_output_binding_uses_the_accepted_result`. E W: `phase1_mcp_live`(`report_task_result` → `task-report` Artifact) |
 | DELEG-03 | MCP와 UI의 조회·취소 상태 일치 | MCP, SCHED, EXT | C·I·E | W | 부분. C·I W·L: `phase1_api::connection_scopes_separate_clients_from_task_credentials`, `scheduler_runs::cancel_propagates_to_descendants`. UI 일치 E 미검증 |
 | DELEG-04 | 깊이·전체 Task·예산 상한과 중복 자식 방지 | SCHED, MASTER | C·I | W | 충족. C·I W·L: `scheduler_tasks::depth_and_plan_task_limits_are_enforced`, `registration_is_idempotent` |
 | DELEG-06 | 기본 Artifact 인계 (P1 Handoff 고도화 제외) | ARTIFACT, CONTEXT | C·I | W | 충족. C·I W·L: `artifact_inputs`(6개). E W: `phase1::e2e01` |
@@ -74,9 +74,9 @@ Spec §19.6.2와 배정표 §5에 따라 §18의 P0 항목·혼합 단계 항목
 
 | ID | P0 범위 | 담당 | 수준 | 환경 | 결과 (H3) |
 |---|---|---|---|---|---|
-| WS-01 | none/directory/git-worktree | WORKSPACE | C·I | W·L | 충족(W). C·I W·L: `workspace_modes`, `workspace_git`. E W: `phase1::e2e01`(directory), `coding_*`(git-worktree). L 실환경 미실행 |
+| WS-01 | none/directory/git-worktree | WORKSPACE | C·I | W·L | 충족. C·I W·L: `workspace_modes`, `workspace_git`. E W: `phase1::e2e01`(directory), `coding_*`(git-worktree). L 실환경 미실행 |
 | WS-02 | 비Git Writer 소유권 (P1 수명·정리·운영 제외) | WORKSPACE, SCHED | C·I | W | 충족. C·I W·L: `workspace_modes::directory_writer_owns_its_folder_exclusively` |
-| GIT-01 | Task별 Worktree/Branch 생성·정리 | WORKSPACE | I | W·L | 충족(W). I W·L: `workspace_git`(prepare_*, release_*). E W: `phase1::coding_*` |
+| GIT-01 | Task별 Worktree/Branch 생성·정리 | WORKSPACE | I | W·L | 충족. I W·L: `workspace_git`(prepare_*, release_*). E W: `phase1::coding_*` |
 | GIT-02 | 같은 Worktree의 동시 Writer 차단 | WORKSPACE, SCHED | C·I | W | 충족. C·I W·L: `workspace_locks::writer_excludes_everyone_and_readers_share`, `scheduler_runs::busy_workspace_is_refused_without_side_effects` |
 | GIT-03 | Base·Dirty·기존 변경 기록과 보존 | WORKSPACE | C·I | W·L | 충족. C·I W·L: `workspace_git::prepare_records_the_baseline_and_isolates_the_source` |
 | GIT-04 | 대상 Revision의 변경 파일·Diff 표시 | WORKSPACE, EXT | C·I·E | W | 부분. C·I W·L: `workspace_git::freeze_and_diff_cover_every_change_kind`. E W: `phase1::coding_*`(Diff Artifact). 확장 Diff 보기 E 미검증(UI-04) |
@@ -125,11 +125,11 @@ Spec §19.6.2와 배정표 §5에 따라 §18의 P0 항목·혼합 단계 항목
 | SAFE-05 | 부작용 행위와 사용자 전용 결정의 별도 통제 | MASTER, VALIDATION | C·I | W | 충족. C·I W·L: `validation_approvals::approval_user_only_*`, `phase1_h2`. E W: `phase1::e2e14` |
 | SAFE-06 | 상태·결정·이벤트 영속화 (P1 전체 복구 제외) | PERSIST | C·I | W | 충족. C·I W·L: `persistence_store`, `persistence_recovery` |
 | SAFE-07 | 버전·필수 Capability 검사, 미지원 차단 | 세 Provider, SCHED | C·E | W·L | 부분. C W·L: `detect_*`, `scheduler_runs::blocked_or_unauthorized_tasks_do_not_run`. E W: Claude·Agy 사전 점검, Codex W·L. Claude·Agy Linux 미검증 |
-| SAFE-08 | Task MCP 인증·Project/Run Scope | MCP, HOST | C·I | W | 충족(W). C·I W·L: `phase1_api::connection_scopes_separate_clients_from_task_credentials`. E W: `phase1_mcp_live`(자격 폐기 확인) |
+| SAFE-08 | Task MCP 인증·Project/Run Scope | MCP, HOST | C·I | W | 충족. C·I W·L: `phase1_api::connection_scopes_separate_clients_from_task_credentials`. E W: `phase1_mcp_live`(자격 폐기 확인) |
 | SAFE-09 | 외부 콘텐츠의 권한·정책 승격 금지 | CONTEXT, MASTER | C·I | W | 충족. C·I W·L: `context_snapshot::prompt_separates_instructions_from_material` |
 | SAFE-10 | 단일 실행 Host 식별 (P2 다중 Host 제외) | CONFIG, HOST | C·I | W·L | 충족. C·I W·L: `config_layers::host_bound_keys_reject_entire_project_and_task`, `workspace_modes::other_hosts_and_p1_modes_are_rejected`, `host_linux`(L 실 Daemon) |
 | SAFE-11 | Agent 메시지의 출처·실행 권한 구분 | RN, MASTER | C·I | W | 충족. C·I W·L: `rn.send`는 같은 Host CLI 메일함 `pull`만, 발신자 고정(`client::controlled_envelope_*`, Fork `core_reaches_attached_sessions_only_*`), 접수는 실행 권한 아님(Spec §12.2 v1.5.24) |
-| SAFE-12 | RN 장애 중 Managed Run 추적·취소·결과 보존 | RN, HOST | I·E | W | 충족(W). I W·L: `host_execution::degraded_rn_health_does_not_gate_run_start_tracking_replay_or_cancel`. E W: `phase0_rn::a_managed_run_goes_on_and_cancels_while_rn_is_down`(실제 Claude). L E 미실행 |
+| SAFE-12 | RN 장애 중 Managed Run 추적·취소·결과 보존 | RN, HOST | I·E | W | 충족. I W·L: `host_execution::degraded_rn_health_does_not_gate_run_start_tracking_replay_or_cancel`. E W: `phase0_rn::a_managed_run_goes_on_and_cancels_while_rn_is_down`(실제 Claude). L E 미실행 |
 | SAFE-13 | 중복 결정·전달·재실행 방지, 결과 불명 재조정 | PERSIST, SCHED | C·I | W | 충족. C·I W·L: `persistence_store::duplicate_idempotency_key_never_applies_twice`, `master_controller::idempotency_replays_and_conflicts`, `host_execution::duplicate_start_is_single_execution_and_changed_content_conflicts`, `scheduler_recovery` |
 | SAFE-14 | 메시지 수신 승인과 실행 승인 분리 | RN, MASTER | C·I | W | 충족. C·I W·L: Receipt는 전달 상태뿐이며 승인·Task 결과로 쓰지 않음(`phase1_api::rn_send_*`, Spec §12.2 v1.5.24). 실행 승인은 승인 기록 경로만(`validation_approvals`) |
 
@@ -141,15 +141,15 @@ E2E는 INTEGRATION이 `crates/core/tests/phase1/`에 두고 각 단계의 담당
 
 | ID | P0 범위 | 연결 요구사항 | 참여 작업 | 수준 | 환경 | 결과 (H3) |
 |---|---|---|---|---|---|---|
-| E2E-01 | 비Git 초안 → 다른 Provider 검토 → 최종 문서, 출력 계약·Version·검증 연결 | TASK-09, MASTER-02, ART-01~03, VAL-01 | MASTER, SCHED, ARTIFACT, VALIDATION, 세 Provider | E | W | 충족(W). E W: `phase1::e2e01_draft_review_final`(86초). L 실환경 미실행 |
+| E2E-01 | 비Git 초안 → 다른 Provider 검토 → 최종 문서, 출력 계약·Version·검증 연결 | TASK-09, MASTER-02, ART-01~03, VAL-01 | MASTER, SCHED, ARTIFACT, VALIDATION, 세 Provider | E | W | 충족. E W: `phase1::e2e01_draft_review_final`(86초). L 실환경 미실행 |
 | E2E-02 | 필수 입력 누락·상충 조사, 질문·불확실성 (P1 주장별 근거 제외) | CTX-02·03, MASTER-03 | CONTEXT, MASTER, EXT | I·E | W | 부분. I W·L: `scheduler_runs::blocking_input_issue_holds_the_task`, `context_snapshot::inputs_are_pinned_and_missing_inputs_block`, `phase1_h2::ask_user_*`. 실환경 시나리오 미실행 |
 | E2E-04 | 동시성 1·Writer Lock 아래 자식 위임, 진행 또는 즉시 설명 가능한 거부 | TASK-03, DELEG-01·04·10, GIT-02 | SCHED, MCP, WORKSPACE | I·E | W | 부분. I W·L: `scheduler_runs`(concurrency_limit_*, busy_workspace_*, delegation_runs_*, delegation_that_cannot_run_now_is_refused). E W: Writer 소유권 거부(`phase1::e2e01` 관찰), 실제 Worker의 자식 위임(`phase1_mcp_live::real_worker_delegates_a_child_through_task_mcp`). 동시 실행 상한으로 인한 실제 위임 거부는 실환경 미실행 |
 | E2E-05 | 승인 뒤 결과·행위 변경, 이전 승인 재사용 차단 | VERIFY-03·07, SAFE-05, GIT-05·08 | VALIDATION, WORKSPACE, MASTER | I | W | 충족. I W·L: `validation_approvals::approval_rejects_target_action_and_policy_mismatch`, `approval_consume_succeeds_exactly_once`, `workspace_git::merge_requires_the_exact_approved_head`, `phase1_h2::provider_approval_is_rechecked_*` |
 | E2E-06 | 취소/완료 경합·이전 Run 지연, 확정 상태와 새 결과 보호 | TASK-06, DELEG-09, SAFE-13 | SCHED, PERSIST, HOST | I | W | 충족. I W·L: `scheduler_runs::cancel_wins_over_a_late_success`, `late_report_of_an_older_run_does_not_touch_the_task`, `host_execution::accepted_cancel_preserves_actual_completed_or_failed_outcome` |
 | E2E-07 | UI/RN/Core/마스터 장애, 보존·안전 보류 (P1 재개 제외) | SESS-05, OPS-03, SAFE-06·12, MASTER-04 | PERSIST, SCHED, HOST, RN, EXT | I·E | W·R | 부분. I W·L: `scheduler_recovery`, `host_executor::restart_keeps_results_*`, `host_execution::degraded_rn_*`, `phase1_h2::restart_revokes_*`. E W: `phase1_h1` 재시작, 확장 `test:host`. E W: `phase0_rn::a_managed_run_goes_on_and_cancels_while_rn_is_down`(RN 장애 중 Managed Run). R 미검증 |
-| E2E-08 | 대량 스트림·느린 UI·부분 JSON·디스크 부족, 상한·제어 이벤트·진단 | OPS-02, SAFE-04 | HOST, EXT, PERSIST | I | W | 부분. I W·L: `host_api::oversized_frame_*`, `persistence_recovery::full_storage_fails_the_write_without_partial_state`, `host_executor::invalid_event_sequences_are_interrupted`, `runtime_native::oversized_line_is_not_forwarded_as_protocol_data`, `host_executor::event_count_and_size_limits_fail_the_run_as_resource_limit`, SAFE-04 마스킹 |
+| E2E-08 | 대량 스트림·느린 UI·부분 JSON·디스크 부족, 상한·제어 이벤트·진단 | OPS-02, SAFE-04 | HOST, EXT, PERSIST | I | W | 충족. I W·L: `host_api::oversized_frame_*`, `persistence_recovery::full_storage_fails_the_write_without_partial_state`, `host_executor::invalid_event_sequences_are_interrupted`, `runtime_native::oversized_line_is_not_forwarded_as_protocol_data`, `host_executor::event_count_and_size_limits_fail_the_run_as_resource_limit`, SAFE-04 마스킹 |
 | E2E-09 | 기존 MCP/Hook 환경의 설치·수정·제거, 사용자 설정 보존 | CFG-03 | RN, MCP, CONFIG | E | W | 부분. I W·L: `config_install`, Adapter `task_mcp_preserves_existing_agents_directory_and_user_files`. E W: `env_task_mcp_*`. Fork 독립 설치·제거(`client::isolated_setup_*`, W·L). Core 설치 명령의 RN 설치·제거 미연결 |
-| E2E-13 | 다른 Provider·포크 미지원·실패, Capsule/Fresh 대체와 필수 입력 유지 | FORK-03, SESS-07, AGENT-03 | CONTEXT, 세 Provider | I·E | W | 충족(W). E W: `phase1::e2e01`(다른 Provider 포크 `permission_denied`, Agy `native-fork` → Capsule, 입력 유지). I W·L: `scheduler_runs::session_strategy_*` |
-| E2E-14 | Worker 승인·권한 초과·마스터 장애, 권한·중복 차단 (P1 재개 제외) | VERIFY-06, SAFE-05·13, MASTER-04, 이월 P1-2(실시간 승인) | MASTER, HOST, VALIDATION, CLAUDE | I·E | W | 충족(W, P0). E W: `phase1::e2e14_worker_approval_routing`(35초). I W·L: `phase1_h2`(승인 기록·기한·재확인·재시작 철회·마스터 자동 Turn), `master_controller::late_decisions_*` |
+| E2E-13 | 다른 Provider·포크 미지원·실패, Capsule/Fresh 대체와 필수 입력 유지 | FORK-03, SESS-07, AGENT-03 | CONTEXT, 세 Provider | I·E | W | 충족. E W: `phase1::e2e01`(다른 Provider 포크 `permission_denied`, Agy `native-fork` → Capsule, 입력 유지). I W·L: `scheduler_runs::session_strategy_*` |
+| E2E-14 | Worker 승인·권한 초과·마스터 장애, 권한·중복 차단 (P1 재개 제외) | VERIFY-06, SAFE-05·13, MASTER-04, 이월 P1-2(실시간 승인) | MASTER, HOST, VALIDATION, CLAUDE | I·E | W | 충족(P0). E W: `phase1::e2e14_worker_approval_routing`(35초). I W·L: `phase1_h2`(승인 기록·기한·재확인·재시작 철회·마스터 자동 Turn), `master_controller::late_decisions_*` |
 
 §19.2 통과 조건의 "코딩 작업 하나와 비코딩 작업 하나" 시나리오는 E2E-01(비코딩)과 E2E-04·05(코딩)의 실환경 실행으로 확인합니다. 별도 코딩·실패 시나리오는 H3 착수 때 이 표에 행을 추가합니다.

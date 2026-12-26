@@ -1,7 +1,7 @@
 # H3 확인 보고(초안)
 
 - 작성: `claude-opus-5.5/session-c9336d2c`(PH1-INTEGRATION), 2026-12-27
-- 기준: `master` `dad043c` + `ph1/h3map`(MASTER-05 사용량 확인 추가) + `ph1/evcap`(이벤트 상한 시험) + `ph1/deleg`(실제 위임 시험) + `ph1/rn`(PH1-RN 통합)
+- 기준: `master` `dad043c` + `ph1/h3map`(MASTER-05 사용량 확인 추가) + `ph1/evcap`(이벤트 상한 시험) + `ph1/deleg`(실제 위임 시험) + `ph1/rn`(PH1-RN 통합) + `ph1/codexlive`(Codex 실환경, OD-38)
 - 판정 권한: H3는 사용자가 확정합니다. 이 문서는 확정 요청 자료이며, 아직 H3 통과가 아닙니다.
 - 항목별 근거: [H0_ACCEPTANCE_MAP.md](../../H0_ACCEPTANCE_MAP.md)의 "결과 (H3)" 열
 
@@ -14,7 +14,7 @@
 
 무시된 시험은 실제 Provider·`telos-rn`이 필요한 `#[ignore]` 시험입니다. 그중 이번에 실제로 돌린 것은 아래 2절에 있는 것뿐입니다.
 
-## 2. 실제 Provider P0 E2E(Windows)
+## 2. 실제 Provider P0 E2E
 
 | 시험 | 결과 | 근거 |
 | --- | --- | --- |
@@ -24,29 +24,32 @@
 | E2E-14 Worker 승인 경로(사용자 거부, 마스터 자동 허용) | 통과(35초) | [H3_E2E.md](H3_E2E.md) |
 | Task MCP 실제 호출 | 통과(H1) | [H1_VERTICAL.md](H1_VERTICAL.md) |
 | DELEG-01 실제 Worker의 하위 Task 위임 | 통과(18.8초, 보고 시험 포함) | [H3_E2E.md](H3_E2E.md) |
+| Codex Task MCP 보고·위임(Windows·Linux) | 통과(OD-38 수정 뒤) | [H3_E2E.md](H3_E2E.md) |
+| Codex 코딩 E2E: 마스터·코더 Codex(Windows·Linux) | 통과(Linux는 지시문 보강 뒤) | [H3_E2E.md](H3_E2E.md) |
 | SAFE-12 RN 장애 중 실제 Claude Managed Run 진행·취소 | 통과 | `phase0_rn::a_managed_run_goes_on_and_cancels_while_rn_is_down`, [PH1-RN](../PH1-RN/README.md) |
 
 ## 3. 표 집계(105행)
 
 | 판정 | 행 수 |
 | --- | --- |
-| 충족 | 60 |
-| 충족(W): Windows 실환경까지, 다른 필수 환경 남음 | 13 |
-| 부분 | 27 |
+| 충족 | 77 |
+| 부분 | 23 |
 | 미검증(UI 화면) | 5 |
 | 미충족(구현 없음) | 0 |
+
+"충족(W)" 표기는 없앴습니다. 필수 환경이 W뿐이거나 필수 수준이 C·I뿐인데도 "충족(W)"로 적은 행이 있어 기준을 바로잡았습니다(대조표 머리말).
 
 ## 4. H3 통과 전에 남은 것
 
 1. **PH1-RN 남은 연결**: RN Fork·Client·Core API(`rn.status`·`rn.send`)·Daemon 연결은 끝났습니다(W·L). 남은 것은 확장의 RN 상태·Receipt 표시(COMM-05·08, UI-10)와 Core 설치 명령에서 RN 설치·제거 호출(CFG-03, E2E-09)입니다.
 2. **Linux 실제 Provider E2E**: NAS의 Claude·Antigravity 인증이 만료되어 실행하지 못했습니다. 사용자가 NAS에서 다시 로그인해야 합니다.
 3. **Remote SSH와 확장 화면 확인**: UI-01~04·06, AGENT-05, R 환경(SESS-03, OPS-01, UI-07, E2E-07)이 남았습니다. 실제 VS Code 화면은 사용자 확인이 필요합니다(OD-23).
-4. **Codex Phase 1 실환경**: Task MCP와 E2E를 Codex로 실행하지 않았습니다.
-5. **이월 P1-5**(SAFE-03): Core 프로세스 증거(SB-12·13)는 구현되지 않았습니다.
+4. **이월 P1-5**(SAFE-03): Core 프로세스 증거(SB-12·13)는 구현되지 않았습니다.
 
 ## 5. 이번 확인에서 고친 결함
 
 - **이벤트 검사가 제곱 시간**: Host가 이벤트를 하나 받을 때마다 그 Run의 이벤트 전체를 다시 파싱했습니다(`check_run_events`). 상한 시험(50,000개)이 10분 넘게 끝나지 않아 드러났습니다. schema에 증분 검사기 `RunEventChecker`를 추가했고, Host는 이벤트 하나마다 일정한 시간만 쓰도록 바꿨습니다. 같은 시험은 이제 약 3초 걸립니다. `check_run_events`는 같은 검사기를 쓰므로 규칙은 바뀌지 않았습니다(`contracts::incremental_checker_matches_the_whole_run_check_and_keeps_state_on_rejection`).
+- **Codex Task MCP 호출이 모두 거부됨**(OD-38): Codex CLI 0.180부터 MCP 도구 호출마다 승인을 묻고, Phase 1의 Codex 승인 기본값이 이를 거부해 Task MCP를 쓸 수 없었습니다. Core가 주입한 Task MCP 서버에만 승인 없이 부르는 설정을 줘서 고쳤습니다. MCP 호출 이벤트에는 서버·도구 이름 요약을 붙였습니다(인자는 넣지 않음).
 
 ## 6. 사용자가 알아 둘 기본값
 
