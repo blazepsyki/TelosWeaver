@@ -216,6 +216,9 @@ pub trait Store: Send + Sync {
         &self,
         target: &ArtifactVersionRef,
     ) -> Result<Vec<ArtifactReference>, StoreError>;
+    /// 참조가 하나 이상 남은 Version의 `checksum`(`sha256:<hex>`) 목록입니다. 중복 없이 정렬해 돌려줍니다.
+    /// Artifact 저장소가 참조 없는 내용을 정리할 때 씁니다 (ART-03, §10, REQ1-004).
+    fn referenced_artifact_checksums(&self) -> Result<Vec<String>, StoreError>;
     fn validation(&self, validation_id: &str) -> Result<Option<ValidationJob>, StoreError>;
     fn task_validations(&self, task_id: &str) -> Result<Vec<ValidationJob>, StoreError>;
     fn approval(&self, approval_id: &str) -> Result<Option<ApprovalDecision>, StoreError>;
