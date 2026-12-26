@@ -25,19 +25,19 @@
 | PH1-CONTRACT | `claude-opus-5.5/session-c9336d2c` | integrated | `ph1/contract`(병합 뒤 삭제) / — | `b7655c1` | 계약 `b4032f6`·`880e5c3`·`f88fa84`·`5ef9484`·`5c65144`·`8d84b01`·`e891221`·`b81aaa3`·`f48eb27`·`d074957`, Spec `86d7c8b`·`b9c88cd`, 인터페이스 `de5fd51`, 문서 `12c59c5`, 병합 `bac970e` | 사용자 지정(2026-11-07, INTEGRATION 겸임). H0 결정 [H0_DECISIONS.md](H0_DECISIONS.md) D1~D15. 10종 계약·Core 인터페이스·[수용 대조표](H0_ACCEPTANCE_MAP.md) 등록 완료. 확인은 §5의 검토 대행 기록. H0 통과 확정(2026-11-16). 이후 계약 변경 요청(`REQ1-NNN`) 처리를 계속 맡음 |
 | PH1-PERSIST | `claude-opus-5.5/session-c9336d2c` | integrated | `ph1/persist` / 병합 후 삭제 | `0abe108` | REQ1-001 `fc4b79e`, 구현 `77dfabb`, 병합 `f743ef4` | 사용자 지정(2026-11-16, 통합 담당이 직접). `SqliteStore` 구현·시험 24개, [증거](evidence/PH1-PERSIST/README.md). Daemon 연결은 SCHED·HOST 통합 때. Linux 미검증(서버 Clone 재생성 뒤 실행). SESS-01·03·05의 P0, SAFE-06·13, OPS-01·03의 P0 |
 | PH1-SCHED | `claude-opus-5.5/session-c9336d2c` | integrated | `ph1/sched` / 병합 후 삭제 | `e25a102` | 구현 `4751f30`, 문서 `371917b`, 병합 `7a4ad16` | 사용자 지정(2026-11-16, 통합 담당이 직접). `TaskScheduler` 구현·시험 32개, REQ1-002, Spec v1.5.13, [증거](evidence/PH1-SCHED/README.md). Daemon 연결은 HOST 통합 때. Linux 미검증. TASK의 P0, DELEG-04·09·10, SESS-05의 P0, SAFE-02·13, OPS-01·03의 P0 |
-| PH1-CONTEXT | — | unassigned | — | — | — | 착수 가능(1차). 지원 백로그 SB-11(Capsule) |
-| PH1-WORKSPACE | — | unassigned | — | — | — | 착수 가능(1차). Writer·기존 변경 보존, 고정 Revision의 승인된 Git 반영 |
-| PH1-ARTIFACT | — | unassigned | — | — | — | 착수 가능(1차) |
-| PH1-VALIDATION | — | unassigned | — | — | — | 착수 가능(2차: Mock 개발, 실제 연결은 선행 통합 뒤). SCHED·ARTIFACT 공개 인터페이스 통합 후 연결 |
-| PH1-MCP | — | unassigned | — | — | — | 착수 가능(2차: Mock 개발, 실제 연결은 선행 통합 뒤). SCHED 공개 인터페이스 통합 후 연결 |
-| PH1-MASTER | — | unassigned | — | — | — | 착수 가능(2차: Mock 개발, 실제 연결은 선행 통합 뒤). 정식 정책(SB-11 Capsule 허용 포함), 이월 P1-2의 Core 판단·제어 연결, VALIDATION 승인 기록·HOST API·Provider·EXT와 연계 |
-| PH1-HOST | — | unassigned | — | — | — | 착수 가능(2차: Mock 개발, 실제 연결은 선행 통합 뒤). PERSIST·SCHED 통합 후 연결. Task MCP 주입·승인/제어 라우팅, 이월 P1-5(Windows 정상 종료), SB-12·13·18 |
-| PH1-CODEX | Codex (사용자 지정 2026-11-16, 세션 ID는 착수 때 담당이 기록) | reserved | `ph1/codex` / `D:\worktree\TelosWeaver\ph1-codex` (예정) | — | — | [착수 지시](evidence/PH1-INTEGRATION/H0_KICKOFF.md) §3.8. 계약 기준 `33e8292`(REQ1-003의 공통 상수·함수 사용). 착수 가능(1차). 이월 P1-1 적용, SB-08·09 검토. SB-05 특정 Turn Resume는 제품 P1 범위의 백로그로 유지 |
+| PH1-CONTEXT | `claude-opus-5.5/session-c9336d2c` (진행 결정 OD-04) | reserved | `ph1/context` (예정) | — | — | 착수 가능(1차). 지원 백로그 SB-11(Capsule) |
+| PH1-WORKSPACE | `claude-opus-5.5/session-c9336d2c` (진행 결정 OD-04) | reserved | `ph1/workspace` (예정) | — | — | 착수 가능(1차). Writer·기존 변경 보존, 고정 Revision의 승인된 Git 반영 |
+| PH1-ARTIFACT | `claude-opus-5.5/session-c9336d2c` (진행 결정 OD-04) | in-progress | `ph1/artifact` / `D:\worktree\TelosWeaver\ph1-artifact` | `0230d85` | — | 착수 가능(1차) |
+| PH1-VALIDATION | `claude-opus-5.5/session-c9336d2c` (진행 결정 OD-04) | reserved | `ph1/validation` (예정) | — | — | 착수 가능(2차: Mock 개발, 실제 연결은 선행 통합 뒤). SCHED·ARTIFACT 공개 인터페이스 통합 후 연결 |
+| PH1-MCP | `claude-opus-5.5/session-c9336d2c` (진행 결정 OD-04) | reserved | `ph1/mcp` (예정) | — | — | 착수 가능(2차: Mock 개발, 실제 연결은 선행 통합 뒤). SCHED 공개 인터페이스 통합 후 연결 |
+| PH1-MASTER | `claude-opus-5.5/session-c9336d2c` (진행 결정 OD-04) | reserved | `ph1/master` (예정) | — | — | 착수 가능(2차: Mock 개발, 실제 연결은 선행 통합 뒤). 정식 정책(SB-11 Capsule 허용 포함), 이월 P1-2의 Core 판단·제어 연결, VALIDATION 승인 기록·HOST API·Provider·EXT와 연계 |
+| PH1-HOST | `claude-opus-5.5/session-c9336d2c` (진행 결정 OD-04) | reserved | `ph1/host` (예정) | — | — | 착수 가능(2차: Mock 개발, 실제 연결은 선행 통합 뒤). PERSIST·SCHED 통합 후 연결. Task MCP 주입·승인/제어 라우팅, 이월 P1-5(Windows 정상 종료), SB-12·13·18 |
+| PH1-CODEX | Codex CLI App Server Thread `01a2b340-1896-7a01-ad74-ed78a2044eba` (`gpt-6.3-astra`, 통합 담당이 실행, 진행 결정 OD-01·12) | in-progress | `ph1/codex` / `D:\worktree\TelosWeaver\ph1-codex` | `0230d85` | — | [착수 지시](evidence/PH1-INTEGRATION/H0_KICKOFF.md) §3.8. 계약 기준 `33e8292`(REQ1-003의 공통 상수·함수 사용). 착수 가능(1차). 이월 P1-1 적용, SB-08·09 검토. SB-05 특정 Turn Resume는 제품 P1 범위의 백로그로 유지 |
 | PH1-CLAUDE | `claude-opus-5.5/session-c9336d2c`의 Claude 서브 에이전트 (사용자 지시 2026-11-16) | integrated | `ph1/claude` / 병합 후 삭제 | `c5963c5` | `a24ffed`·`c7ebf8a`·`8a32cdf`, 병합 `c9df89e` | 사용자 지시(2026-11-16)로 통합 담당의 Claude 서브 에이전트가 구현, 통합 담당이 검수(범위·코드·병합 결과 시험). 판정 기준·사전 점검·Task MCP 주입·Capsule·실시간 승인(Adapter), [증거](evidence/PH1-CLAUDE/README.md). 실환경 17개 통과(Windows, CLI 2.1.325, 서브 에이전트 실행. 검수자는 재실행 안 함), Linux 미검증(SB-20·21). 변경 요청 초안 3건은 REQ1-003으로 채택. 실시간 승인은 Core에서 아직 켜지 않음(SB-07) |
-| PH1-AGY | Antigravity (사용자 지정 2026-11-16, 세션 ID는 착수 때 담당이 기록) | reserved | `ph1/agy` / `D:\worktree\TelosWeaver\ph1-agy` (예정) | — | — | [착수 지시](evidence/PH1-INTEGRATION/H0_KICKOFF.md) §3.8. 계약 기준 `33e8292`(REQ1-003의 공통 상수·함수 사용). 착수 가능(1차). 이월 P1-1(SB-10)·P1-3(SB-06) 검토 |
-| PH1-CONFIG | — | unassigned | — | — | — | 착수 가능(1차) |
-| PH1-RN | — | unassigned | — | — | — | 착수 가능(1차). 설치 설정 소유권·사용자 후속 변경 보존, P0 RPC·TTL·중복·Degraded |
-| PH1-EXT | — | unassigned | — | — | — | 착수 가능(2차: Mock 개발, 실제 연결은 선행 통합 뒤). HOST API 확장 통합 후 연결 |
+| PH1-AGY | Antigravity CLI Conversation `e5e50220-185b-44ed-b6bc-5a6478ea16a0` (`gemini-4-neon-high`, 통합 담당이 실행, 진행 결정 OD-02·13) | in-progress | `ph1/agy` / `D:\worktree\TelosWeaver\ph1-agy` | `0230d85` | — | [착수 지시](evidence/PH1-INTEGRATION/H0_KICKOFF.md) §3.8. 계약 기준 `33e8292`(REQ1-003의 공통 상수·함수 사용). 착수 가능(1차). 이월 P1-1(SB-10)·P1-3(SB-06) 검토 |
+| PH1-CONFIG | Codex CLI (PH1-CODEX 뒤, 진행 결정 OD-03) | reserved | `ph1/config` (예정) | — | — | 착수 가능(1차) |
+| PH1-RN | Codex CLI (PH1-CODEX 뒤, 진행 결정 OD-03) | reserved | `ph1/rn` (예정) | — | — | 착수 가능(1차). 설치 설정 소유권·사용자 후속 변경 보존, P0 RPC·TTL·중복·Degraded |
+| PH1-EXT | `claude-opus-5.5/session-c9336d2c` (진행 결정 OD-04) | reserved | `ph1/ext` (예정) | — | — | 착수 가능(2차: Mock 개발, 실제 연결은 선행 통합 뒤). HOST API 확장 통합 후 연결 |
 
 총 17개 작업입니다. 상태는 `unassigned → reserved → in-progress → review → integrated → verified`(Spec §19.5.5). H0 통과(2026-11-16)로 기능 구현을 시작할 수 있습니다. 담당은 사용자가 지정하며, 지정된 담당은 [착수 지시](evidence/PH1-INTEGRATION/H0_KICKOFF.md)를 읽고 자기 행을 기록한 뒤 계약 확인부터 합니다.
 
@@ -88,6 +88,7 @@ Phase 0 배정표 §6의 결정(줄바꿈, Linux·Remote SSH Host `psyki-nas`, C
 | 항목 | 결정 | 상태 | 결정일 |
 |---|---|---|---|
 | Phase 1 진행 방식 | §19.6 병렬 절차, 계약 게이트(H0) 먼저, 통합 담당 유지, 이월 과제는 관련 작업에 편입 | 적용 | 2026-10-26 |
+| 담당·위임 CLI·Linux·실환경 시험 | [진행 결정](OPERATING_DECISIONS.md) OD-01~26. 사용자 지정(Codex·Antigravity는 통합 담당이 CLI로 실행하고 세션 보존, Linux는 `Psyki-NAS`)과 통합 담당 권장안. 바꿀 때는 그 문서를 고침 | 적용 | 2026-12-27 |
 
 Phase 0 환경의 설치 버전·로그인 상태가 현재도 같다고 가정하지 않습니다. 실제 시험 시 Host·탐지 경로·CLI/확장/RN 버전과 인증 조건을 다시 기록합니다. Linux SSH 명령 실행과 VS Code Remote SSH UI 증거는 구분합니다. 사용자 전역 MCP/Hook 설정 변경은 기존 결정에 따른 명시적 실행·확인 범위를 지킵니다.
 
@@ -113,3 +114,4 @@ Phase 0 환경의 설치 버전·로그인 상태가 현재도 같다고 가정�
 | 2026-11-17 (시각 미기록) | `claude-opus-5.5/session-c9336d2c` | PH1-SCHED 통합: `TaskScheduler`와 시험 32개, REQ1-002 처리, Spec v1.5.13, 착수 지시 정합. 병합 뒤 `master`에서 전체 283개 통과·clippy 경고 없음(Windows), Linux 미검증. `in-progress → integrated`, 병합 `7a4ad16`, Worktree·Branch 삭제. 공통 계약 기준 Commit `f743ef4 → 7a4ad16` | `7a4ad16` |
 | 2026-11-17 (시각 미기록) | `claude-opus-5.5/session-c9336d2c` | PH1-CLAUDE 검수·통합: 수정 범위가 독점 경로 안인지 확인, 승인·취소·Task MCP 주입 코드 검토, 일회용 Worktree의 병합 결과에서 전체 303개 통과·clippy·fmt 확인(Windows). `review → integrated`, 병합 `c9df89e`, 지원 백로그 반영 `359c544`, Worktree·Branch 삭제, 시험 세션 정리. 변경 요청 초안 3건을 REQ1-003으로 채택 | `c9df89e` |
 | 2026-11-17 (시각 미기록) | `claude-opus-5.5/session-c9336d2c` | REQ1-003 처리·통합(`33e8292`): `telos-schema`에 Task MCP 자격 경로 환경 변수·승인 행위 낱말·인자 Digest 함수·Capsule Version 검사, Claude Adapter의 계약 상수 사용, Scheduler의 Capsule Version 전달. 병합 뒤 전체 307개 통과·clippy·Schema·Extension 32개(Windows). 공통 계약 기준 Commit `7a4ad16 → 33e8292` | `33e8292` |
+| 2026-12-27 (시각 미기록) | `claude-opus-5.5/session-c9336d2c` | 사용자 지시(Phase 1 완성, Codex·Antigravity는 통합 담당이 CLI로 실행): [진행 결정](OPERATING_DECISIONS.md) `0230d85` 작성. PH1-CODEX·PH1-AGY `reserved → in-progress`(CLI 세션 ID 기록), PH1-CONFIG·PH1-RN `unassigned → reserved`(Codex), PH1-ARTIFACT `unassigned → in-progress`, WORKSPACE·CONTEXT·HOST·MASTER·MCP·VALIDATION·EXT `unassigned → reserved`(통합 담당). 환경 점검 세션(시험, 병합 때 정리): Codex `01a2b33c-007f-7083-a13e-fcfb94bd6ba5`, Antigravity `405467e9-5f2d-4188-89ae-ca13524a2033` 외 1건 | `0230d85` |
