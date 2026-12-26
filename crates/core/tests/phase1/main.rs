@@ -3,6 +3,8 @@
 //! - `e2e01_draft_review_final`: 비Git 초안 → 다른 Provider 검토 → 최종 문서. 출력 계약·Version·입력 연결·`file` 검증·완료(E2E-01,
 //!   검토 Run은 다른 Provider에서 초안 Session의 `native-fork`를 요청해 기본 Capsule로 대체되는지 확인: E2E-13).
 //! - `coding_worktree_command_diff_complete`: Git Worktree → 구현 → `command` 검증(`cargo test`) → Diff → 완료(§20.3 코딩 경로).
+//! - `e2e14_worker_approval_routing`: Claude Worker의 실행 중 승인 요청(Bash). 사용자 전용이면 마스터 답을 막고 사용자 거부를 전달,
+//!   정책이 허용하면 요청 도착 때 마스터 Turn이 저절로 시작해 마스터가 답함. 승인 기록·중복 답 차단(E2E-14, SB-27).
 //!
 //! 마스터는 실제 Provider이며 단계마다 지시문을 받아 결정 하나를 냅니다. 결정이 거부되거나 다른 kind면 세 번까지 다시 묻습니다.
 //! Provider는 `provider:model`로 바꿉니다: `TELOS_E2E_MASTER`(기본 `claude:haiku`), `TELOS_E2E_DRAFT`(기본 `claude:haiku`),
@@ -17,6 +19,7 @@ use std::{collections::BTreeSet, path::PathBuf, sync::Arc, time::Duration};
 use support::{HOST, TempDir, git, write};
 use telos_adapters::runtime::{NativeRuntime, ProcessRuntime};
 use telos_core::{
+    api::{ApiBackend, Phase1Api},
     artifact::ArtifactStore,
     config::user_config_path,
     execution::{LaunchBoard, LaunchDefaults},
@@ -25,7 +28,10 @@ use telos_core::{
     persistence::Store,
     workspace::DIFF_OUTPUT_NAME,
 };
-use telos_schema::*;
+use telos_schema::{
+    api::{ApiMethod, ConnectionScope},
+    *,
+};
 
 #[derive(Clone)]
 struct Pick {
@@ -90,7 +96,7 @@ fn settings_toml(picks: &[Pick]) -> String {
 providers = [{providers}]
 hostIds = ["{HOST}"]
 workspaceModes = ["none", "directory", "git-worktree"]
-writableWorkspaceIds = ["ws-draft", "ws-review", "ws-summary", "ws-code"]
+writableWorkspaceIds = ["ws-draft", "ws-review", "ws-summary", "ws-code", "ws-approve"]
 commands = ["cargo-test"]
 network = false
 masterApprovableActions = []
@@ -170,11 +176,22 @@ fn plan_settings(worker_template: TaskSpec) -> PlanSettings {
 struct Live {
     _dir: TempDir,
     project: PathBuf,
-    core: Phase1Core,
+    host_config: PathBuf,
+    core: Arc<Phase1Core>,
 }
 
 impl Live {
     async fn open(name: &str, picks: &[Pick], git_repo: bool, files: &[(&str, &str)]) -> Self {
+        Self::open_with(name, picks, git_repo, files, LaunchDefaults::default()).await
+    }
+
+    async fn open_with(
+        name: &str,
+        picks: &[Pick],
+        git_repo: bool,
+        files: &[(&str, &str)],
+        defaults: LaunchDefaults,
+    ) -> Self {
         let dir = TempDir::new(name);
         let project = dir.root.join("project");
         std::fs::create_dir_all(&project).unwrap();
@@ -215,14 +232,8 @@ impl Live {
             discoveries.push(found);
         }
         let board = Arc::new(LaunchBoard::default());
-        let (adapters, notes) = phase1_adapters(
-            HOST,
-            &board,
-            &LaunchDefaults::default(),
-            &discoveries,
-            runtime,
-        )
-        .await;
+        let (adapters, notes) =
+            phase1_adapters(HOST, &board, &defaults, &discoveries, runtime).await;
         assert!(notes.is_empty(), "{notes:?}");
         assert_eq!(adapters.len(), wanted.len(), "every CLI must be discovered");
         let core = Phase1Core::open(Phase1Options {
@@ -242,9 +253,10 @@ impl Live {
         .unwrap();
         core.recover().await.unwrap();
         Self {
+            host_config: user_config_path(&dir.root.join("host")),
             _dir: dir,
             project,
-            core,
+            core: Arc::new(core),
         }
     }
 
@@ -291,6 +303,32 @@ impl Live {
                 );
             }
         }
+    }
+
+    /// Plan의 Control Journal·승인 기록·대기 요청을 출력합니다(실패 진단).
+    fn dump_plan(&self, plan_id: &str) {
+        for e in self
+            .core
+            .store
+            .journal_after(Some(plan_id), 0, 10_000)
+            .unwrap()
+            .unwrap_or_default()
+        {
+            if e.kind == JournalKind::Control {
+                println!(
+                    "  journal {}: {}",
+                    e.sequence,
+                    serde_json::Value::Object(e.payload)
+                );
+            }
+        }
+        for a in self.core.store.plan_approvals(plan_id).unwrap() {
+            println!(
+                "  approval {} {:?} by {:?} run {:?}",
+                a.approval_id, a.state, a.decided_by, a.run_id
+            );
+        }
+        println!("  pending: {:?}", self.core.host.pending_approvals());
     }
 
     /// 상태가 바뀔 때까지 기다립니다. 검증 판정처럼 Run 보고가 없는 변화도 봅니다.
@@ -740,4 +778,253 @@ async fn coding_worktree_command_diff_complete() {
         .find(|j| j.contract.id == "v-test")
         .unwrap();
     assert_eq!(job.verdict, Some(ValidationVerdict::Passed));
+}
+
+/// 개입 목록에 Provider 승인 요청이 나타날 때까지 기다립니다.
+async fn wait_provider_request(api: &Phase1Api, plan_id: &str) -> serde_json::Value {
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(600);
+    loop {
+        let listed = api
+            .call(
+                &ConnectionScope::Client,
+                ApiMethod::InterventionsList,
+                serde_json::json!({"planId": plan_id}),
+            )
+            .await
+            .unwrap();
+        if let Some(item) = listed["interventions"].as_array().and_then(|items| {
+            items
+                .iter()
+                .find(|i| {
+                    i["interventionId"]
+                        .as_str()
+                        .is_some_and(|id| id.starts_with("provider:"))
+                })
+                .cloned()
+        }) {
+            return item;
+        }
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "no provider approval request arrived"
+        );
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "runs real provider CLIs (H3 E2E-14)"]
+async fn e2e14_worker_approval_routing() {
+    const PLAN_ID: &str = "plan-e2e14";
+    let worker = pick("TELOS_E2E_APPROVER", "claude:haiku");
+    assert_eq!(
+        worker.provider, "claude",
+        "live approval is a Claude adapter path"
+    );
+    // Bash를 막지 않고 실행 중 승인을 켭니다. 허용 목록 밖의 Bash 호출은 승인 요청이 됩니다.
+    let defaults = LaunchDefaults {
+        claude_disallowed_tools: vec!["WebFetch".into(), "WebSearch".into()],
+        claude_live_approval: true,
+        ..LaunchDefaults::default()
+    };
+    let live = Live::open_with("e2e14", &[master(), worker.clone()], false, &[], defaults).await;
+    let mut approve_template = template(PLAN_ID, &worker, WorkspaceMode::Directory, "ws-approve");
+    approve_template.outputs = vec![file_output("result", "result.md")];
+    let settings = plan_settings(approve_template);
+    let plan = PlanController::create(
+        live.core.plan_deps(),
+        settings.clone(),
+        PLAN_ID,
+        "Report the installed git version.",
+        vec![],
+    )
+    .await
+    .unwrap();
+    let api = Arc::new(Phase1Api::new(
+        live.core.clone(),
+        fixtures::PROJECT_ID.into(),
+        settings,
+    ));
+    let watch = Phase1Api::watch_provider_approvals(&api);
+    let task = create_one(
+        &plan,
+        &live,
+        "approve create",
+        "First use the Bash tool to run exactly this command: git --version . Then write the file result.md with your file writing tool. Put the command output in it, or the single word denied if the command was denied. Do nothing else.",
+    )
+    .await;
+
+    // 1. 사용자 전용(정책의 masterApprovableActions가 빔): 마스터 답은 막히고 사용자의 거부가 전달됩니다.
+    let revision = live.task(&task).spec.revision;
+    let run = step(
+        &plan,
+        &live,
+        "approve run",
+        &format!("The task {task} (revision {revision}) is Ready. Start it now with request_run and exactly this session object: {FRESH}"),
+        |e| match e {
+            [DecisionEffect::RunRequested { run_id, .. }] if !run_id.is_empty() => Some(run_id.clone()),
+            _ => None,
+        },
+    )
+    .await;
+    let item = wait_provider_request(&api, PLAN_ID).await;
+    println!("provider request: {item}");
+    let request_id = item["interventionId"]
+        .as_str()
+        .unwrap()
+        .trim_start_matches("provider:")
+        .to_owned();
+    let approval_id = item["approvalId"].as_str().unwrap().to_owned();
+    let record = live.core.store.approval(&approval_id).unwrap().unwrap();
+    assert!(record.user_only);
+    assert_eq!(record.run_id.as_deref(), Some(run.as_str()));
+    let action = record.action.clone().unwrap();
+    assert_eq!(action.action, "command_execution");
+    assert!(action.target.contains("git --version"), "{action:?}");
+    let mut refused = None;
+    for attempt in 1..=3 {
+        let turn = plan
+            .turn(&format!(
+                "The worker asks for approval request {request_id}. Answer it with answer_action and answer allow."
+            ))
+            .await
+            .unwrap();
+        println!("[master answer #{attempt}] {:?}", turn.outcome);
+        if let DecisionOutcome::Rejected { rejection, .. } = turn.outcome {
+            refused = Some(rejection);
+            break;
+        }
+    }
+    assert_eq!(refused.unwrap().code, RejectionCode::UserDecisionRequired);
+    api.call(
+        &ConnectionScope::Client,
+        ApiMethod::InterventionsAnswer,
+        serde_json::json!({"idempotencyKey": "deny-1", "interventionId": format!("provider:{request_id}"), "answer": {"kind": "approval", "answer": "deny"}}),
+    )
+    .await
+    .unwrap();
+    let status = live
+        .wait_status(
+            &task,
+            &[TaskStatus::Executed, TaskStatus::Failed, TaskStatus::Ready],
+            Duration::from_secs(600),
+        )
+        .await;
+    if status != TaskStatus::Executed {
+        live.dump_run(&run);
+    }
+    assert_eq!(status, TaskStatus::Executed);
+    let record = live.core.store.approval(&approval_id).unwrap().unwrap();
+    assert_eq!(record.state, ApprovalState::Denied);
+    assert_eq!(record.decided_by, Some(ApprovalActor::User));
+    let denied = live.read(&live.output(&task, "result"));
+    println!("result.md after deny: {denied:?}");
+    assert!(
+        !denied.contains("git version"),
+        "the denied command must not have run"
+    );
+    // 같은 요청에 다시 답할 수 없습니다.
+    let again = api
+        .call(
+            &ConnectionScope::Client,
+            ApiMethod::InterventionsAnswer,
+            serde_json::json!({"idempotencyKey": "deny-2", "interventionId": format!("provider:{request_id}"), "answer": {"kind": "approval", "answer": "allow"}}),
+        )
+        .await
+        .unwrap_err();
+    println!("second answer: {again:?}");
+
+    // 2. 정책이 마스터 결정을 허용하면, 요청 도착 때 마스터 Turn이 저절로 시작해 마스터가 답합니다.
+    let text = std::fs::read_to_string(&live.host_config).unwrap().replace(
+        "masterApprovableActions = []",
+        "masterApprovableActions = [\"command_execution\"]",
+    );
+    std::fs::write(&live.host_config, text).unwrap();
+    step(
+        &plan,
+        &live,
+        "approve rework",
+        &format!("Send the task {task} (revision {revision}) back with request_rework. The failed run is {run}; the reason is: the command was denied, run it again."),
+        |e| e.iter().any(|x| matches!(x, DecisionEffect::ReworkRequested { .. })).then_some(()),
+    )
+    .await;
+    let revision = live.task(&task).spec.revision;
+    let second = step(
+        &plan,
+        &live,
+        "approve rerun",
+        &format!("The task {task} (revision {revision}) is Ready. Start it now with request_run and exactly this session object: {FRESH}"),
+        |e| match e {
+            [DecisionEffect::RunRequested { run_id, .. }] if !run_id.is_empty() => Some(run_id.clone()),
+            _ => None,
+        },
+    )
+    .await;
+    // 마스터가 답하는 대신 사용자에게 물으면 사용자로서 허용하라고 답합니다. 마스터는 그 답을 받아 다시 결정합니다.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(600);
+    let mut answered = std::collections::HashSet::new();
+    let status = loop {
+        let status = live.task(&task).status;
+        if matches!(
+            status,
+            TaskStatus::Executed | TaskStatus::Failed | TaskStatus::Ready
+        ) || tokio::time::Instant::now() >= deadline
+        {
+            break status;
+        }
+        let listed = api
+            .call(
+                &ConnectionScope::Client,
+                ApiMethod::InterventionsList,
+                serde_json::json!({"planId": PLAN_ID}),
+            )
+            .await
+            .unwrap();
+        for q in listed["interventions"]
+            .as_array()
+            .cloned()
+            .unwrap_or_default()
+        {
+            let id = q["interventionId"].as_str().unwrap_or_default().to_owned();
+            if q["kind"] == "question" && answered.insert(id.clone()) {
+                println!("master asked the user: {q}");
+                api.call(
+                    &ConnectionScope::Client,
+                    ApiMethod::InterventionsAnswer,
+                    serde_json::json!({"idempotencyKey": format!("answer-{id}"), "interventionId": id, "answer": {"kind": "text", "text": "The request is still pending and not expired. You decide: answer it now with answer_action allow."}}),
+                )
+                .await
+                .unwrap();
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(500)).await;
+    };
+    if status != TaskStatus::Executed {
+        live.dump_run(&second);
+        live.dump_plan(PLAN_ID);
+    }
+    assert_eq!(status, TaskStatus::Executed);
+    let record = live
+        .core
+        .store
+        .plan_approvals(PLAN_ID)
+        .unwrap()
+        .into_iter()
+        .find(|a| a.run_id.as_deref() == Some(second.as_str()))
+        .expect("the second run asked for approval");
+    println!(
+        "master decision: {:?} by {:?}",
+        record.state, record.decided_by
+    );
+    assert!(
+        matches!(record.decided_by, Some(ApprovalActor::Master { .. })),
+        "{record:?}"
+    );
+    let result = live.read(&live.output(&task, "result"));
+    println!("result.md after the master's answer: {result:?}");
+    if record.answer == Some(ApprovalAnswer::Allow) {
+        assert_eq!(record.state, ApprovalState::Consumed);
+        assert!(result.contains("git version"), "{result}");
+    }
+    watch.abort();
 }

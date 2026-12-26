@@ -81,6 +81,9 @@ pub struct LaunchDefaults {
     pub claude_allowed_tools: Vec<String>,
     pub claude_disallowed_tools: Vec<String>,
     pub claude_setting_sources: Option<String>,
+    /// Claude 쓰기 Run의 실행 중 승인(`--permission-prompt-tool stdio`). 켜면 허용·차단 목록 밖의 도구 요청이
+    /// `approval_required`로 와서 마스터나 사용자가 답합니다(§4.3). 기본은 끔입니다(OD-36).
+    pub claude_live_approval: bool,
     pub codex_effort: String,
     pub codex_run_timeout: Duration,
     pub agy_effort: Option<String>,
@@ -96,6 +99,7 @@ impl Default for LaunchDefaults {
                 .to_vec(),
             claude_disallowed_tools: ["Bash", "WebFetch", "WebSearch"].map(String::from).to_vec(),
             claude_setting_sources: Some("user".into()),
+            claude_live_approval: false,
             codex_effort: "medium".into(),
             codex_run_timeout: Duration::from_secs(1800),
             agy_effort: None,

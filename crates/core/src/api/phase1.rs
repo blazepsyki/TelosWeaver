@@ -191,9 +191,16 @@ impl Phase1Api {
                     continue;
                 };
                 let target = pending.request.target.as_deref().unwrap_or("-");
+                // 절대 시각만 주면 마스터가 현지 날짜와 비교해 지난 기한으로 오해한 사례가 있어 남은 시간을 함께 적습니다.
+                let minutes = crate::validation::time::parse(&pending.expires_at)
+                    .map(|deadline| {
+                        deadline.saturating_sub(crate::validation::time::now_secs()) / 60
+                    })
+                    .unwrap_or_default();
                 let text = format!(
                     "Provider approval request {} from task {} asks for {} on {target}: {}. \
-                     Answer it with answer_action before {}, or use ask_user if the user should decide.",
+                     It is pending now and expires in about {minutes} minutes ({} UTC). \
+                     Answer it with answer_action, or use ask_user if the user should decide.",
                     pending.request.request_id,
                     pending.task_id,
                     pending.request.action,

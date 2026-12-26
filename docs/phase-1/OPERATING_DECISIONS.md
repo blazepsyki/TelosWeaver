@@ -57,6 +57,7 @@
 | OD-33 | Phase 1 Daemon 구성 | `telos-weaver serve`는 `--policy`가 없으면 Phase 1 Daemon(API `1.0`), 있으면 Phase 0 구성. Worker 기본 틀은 마스터와 같은 Provider의 `providers.<id>.models` 첫 모델, 출력 하나(`answer`, 텍스트), Git 저장소면 Task별 Git Worktree 쓰기·`workspace-write`, 아니면 Workspace 없음·`read-only`, Turn 제한 1800초. Task MCP 자격은 상태 디렉터리 `task-mcp/`에 Run마다 파일 하나, Core 재시작 뒤 이어 쓰지 않음. 시작 때 세 Provider CLI를 동시에 탐지 | 권장안 | 적용(`6f04d88`) |
 | OD-34 | 마스터 제어 Turn과 동시 실행 상한 | 마스터 제어 Turn(`role: master`)은 Provider 동시 실행 수에 세지 않고 대기열에도 넣지 않습니다. 기본 상한 1(OD-31)에서 마스터와 Worker가 같은 Provider를 쓰면 Worker가 승인·자식을 기다리는 동안 마스터가 판단하지 못했기 때문입니다(§13.2 제어용 여유). Worker끼리는 상한을 지킵니다. 마스터 Turn은 Plan마다 한 번에 하나입니다 | 권장안 | 적용(`a14d280`) |
 | OD-35 | Provider 승인 요청의 기한과 마스터 알림 | 응답 기한은 요청을 받은 때부터 30분(`DEFAULT_APPROVAL_TIMEOUT`, `Phase1Options::approval_timeout`으로 바꿈)이고 지나면 거부합니다. Provider 프로세스가 답을 기다리며 오래 멈추지 않게 하면서 사용자가 자리를 비운 짧은 시간은 견디는 값입니다. 마스터 Turn 자동 시작은 현재 정책의 `masterApprovableActions`에 있는 행위일 때만 합니다. 사용자 전용 요청은 마스터가 답할 수 없어 Turn을 쓰지 않고 개입 목록으로만 알립니다 | 권장안 | 적용(SB-27) |
+| OD-36 | Claude 실행 중 승인 기본값 | `LaunchDefaults.claude_live_approval`은 기본 끔입니다. 켜면 Claude 쓰기 Run을 `--permission-prompt-tool stdio`로 시작해 허용·차단 목록(OD-30) 밖의 도구 요청을 승인 요청으로 받습니다(§4.3). 끈 채로 두는 이유는 OD-30의 차단 목록이 이미 위험 도구를 막고, 켜면 사용자가 자리를 비운 동안 Run이 기한(OD-35)까지 멈춰 있기 때문입니다. H3 E2E-14는 켠 설정으로 확인합니다 | 권장안 | 적용(`ph1/e2e`) |
 
 ## 변경 기록
 
@@ -70,3 +71,4 @@
 | 2026-12-27 | OD-07 추가(PH1-EXT를 Antigravity CLI로), OD-04에서 PH1-EXT 제외 | `claude-opus-5.5/session-c9336d2c` |
 | 2026-12-27 | OD-34 추가(마스터 제어 Turn과 동시 실행 상한) | `claude-opus-5.5/session-c9336d2c` |
 | 2026-12-27 | OD-35 추가(Provider 승인 요청의 기한과 마스터 알림) | `claude-opus-5.5/session-c9336d2c` |
+| 2026-12-27 | OD-36 추가(Claude 실행 중 승인 기본값) | `claude-opus-5.5/session-c9336d2c` |
