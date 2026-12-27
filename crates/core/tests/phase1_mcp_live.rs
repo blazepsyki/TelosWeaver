@@ -608,26 +608,42 @@ async fn real_conflicting_inputs_lead_the_master_to_ask_the_user() {
         },
     )
     .await;
-    let status = plan
-        .wait_for(
-            &task_id,
-            &[
-                TaskStatus::Executed,
-                TaskStatus::Failed,
-                TaskStatus::Interrupted,
-            ],
-            Duration::from_secs(600),
-        )
-        .await
-        .unwrap_or_else(|e| {
-            // 끝 상태에 이르지 못하면 Run 기록과 오류 이벤트를 남깁니다.
-            for r in core.store.task_runs(&task_id).unwrap() {
-                println!("run {r:?}");
-                println!("tools: {:?}", tools(&core, &r.run_id));
-            }
-            panic!("{e:?}; state: {}", plan.state_json().unwrap())
-        });
-    assert_eq!(status, TaskStatus::Executed);
+    // 실패한 Run의 Task는 재시도할 수 있게 `Ready`로 돌아가므로 Task 상태만 기다리지 않고 Run 종료도 봅니다.
+    let deadline = std::time::Instant::now() + Duration::from_secs(600);
+    let status = loop {
+        let status = core.store.task(&task_id).unwrap().unwrap().status;
+        let run_ended = core
+            .store
+            .task_runs(&task_id)
+            .unwrap()
+            .last()
+            .is_some_and(|r| {
+                matches!(
+                    r.status,
+                    RunStatus::Failed | RunStatus::Cancelled | RunStatus::Interrupted
+                )
+            });
+        if matches!(
+            status,
+            TaskStatus::Executed | TaskStatus::Failed | TaskStatus::Interrupted
+        ) || (run_ended && status == TaskStatus::Ready)
+            || std::time::Instant::now() > deadline
+        {
+            break status;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    };
+    if status != TaskStatus::Executed {
+        // 끝 상태에 이르지 못하면 Run 기록과 오류 이벤트를 남깁니다.
+        for r in core.store.task_runs(&task_id).unwrap() {
+            println!("run {r:?}");
+            println!("tools: {:?}", tools(&core, &r.run_id));
+        }
+        panic!(
+            "task {task_id} is {status:?}; state: {}",
+            plan.state_json().unwrap()
+        );
+    }
     let state = plan.state_json().unwrap();
     let report = state["tasks"][0]["workerReport"].clone();
     println!("worker report: {report}");
