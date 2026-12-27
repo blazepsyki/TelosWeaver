@@ -69,6 +69,9 @@ const EVIDENCE: &[EvidenceGroup] = &[
     (WINDOWS, "2.1.325", "2026-11-17", EVIDENCE_PHASE1, BASIC),
     (WINDOWS, "2.1.325", "2026-11-17", EVIDENCE_PHASE1, LISTING),
     (WINDOWS, "2.1.325", "2026-11-17", EVIDENCE_PHASE1, APPROVAL),
+    (LINUX, "2.1.358", "2026-12-27", EVIDENCE_PHASE1, BASIC),
+    (LINUX, "2.1.358", "2026-12-27", EVIDENCE_PHASE1, LISTING),
+    (LINUX, "2.1.358", "2026-12-27", EVIDENCE_PHASE1, APPROVAL),
 ];
 
 /// 이 Adapter와 함께 기록한 실환경 시험 통과 증거입니다 (Spec §7.1 `CapabilityEvidence`, L4).
@@ -557,5 +560,7 @@ mod tests {
         // Adapter 승인 경로는 Linux와 2.1.318에서 실행하지 않았습니다.
         assert!(!has(keys::ANSWER_APPROVAL, "linux-x64", "2.1.310"));
         assert!(!has(keys::ANSWER_APPROVAL, "win32-x64", "2.1.318"));
+        // Linux 승인 경로는 2026-12-27 Psyki-NAS 2.1.358에서 실행해 통과했습니다.
+        assert!(has(keys::ANSWER_APPROVAL, "linux-x64", "2.1.358"));
     }
 }
