@@ -59,6 +59,7 @@
 | `TELOS_E2E_HIDDEN_LISTING=agy TELOS_AGY_CLI=~/.gemini/bin/agy cargo test --offline -p telos-core --test phase1 -- --ignored --nocapture --test-threads 1` | 2026-12-27 | Linux x64 / Psyki-NAS (`af19b8d`) | 통과 | 3개 통과(127.75초): e2e01(마스터·초안 Claude `haiku`, 검토·요약 Agy `gemini-4-carbon-low` `hidden`), coding(마스터·코더 Claude), e2e14(마스터·Worker Claude). Claude 세션 폴더 7개, Agy 대화 2개·요약 색인 2행 삭제 | 0 | 실환경 |
 | `phase1_mcp_live -- --ignored`(4개, Claude `haiku`) | 2026-12-27 | Linux x64 / Psyki-NAS (`62be5c0`) | 통과 | 4개 통과(50.01초): E2E-02, 위임, 거부, 보고 | 0 | 실환경 |
 | 같은 시험 4개, `TELOS_H1_PROVIDER=agy TELOS_H1_MODEL=gemini-4-carbon-low TELOS_E2E_HIDDEN_LISTING=agy` | 2026-12-27 | Linux x64 / Psyki-NAS (`62be5c0`, agy 1.6.4) | 통과(필수 아님) | 3개 통과(보고·위임·동시 실행 거부). E2E-02 1개 실패(두 번 재현): Agy Worker가 읽기 전용 Task에서 `Bash`를 쓰려다 headless 자동 거부(`tool_denied`)로 11초 만에 Run `Failed`, Task는 재시도용 `Ready`. Core 동작은 정상이고 모델 행동 문제. 시험이 실패한 Run을 기다리느라 600초를 쓰던 것을 고침(Run 종료 감지, 진단 출력) | 101 | 실환경(모델 호출) |
+| `cargo test --offline --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all --check` | 2026-12-27 | Windows 11 x64 / Psyki-HOME, Linux x64 / Psyki-NAS (`a24c601`) | 회귀·경고 없음 | 각 451개 통과, 실패 0개(무시 W 71, L 73). Linux 첫 실행에서 `claude_adapter::detect_reports_tested_versions_as_supported`가 Linux 승인 증거 추가로 실패해 기대값을 고침 | 0 | 워크스페이스 회귀 |
 
 관찰: Windows에서는 Claude·Codex Worker의 보고가 한국어였고 Linux Codex는 영어였습니다. Windows의 사용자 전역 지침(`~/.claude/CLAUDE.md` 등)이 Worker Run에 읽히는 것으로 보입니다. 기능 판정에는 영향이 없지만 지침 출처 고정(CTX-03)의 범위를 다시 확인할 항목입니다.
 
