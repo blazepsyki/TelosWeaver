@@ -35,8 +35,8 @@
 
 | 판정 | 행 수 |
 | --- | --- |
-| 충족 | 89 |
-| 부분 | 10 |
+| 충족 | 90 |
+| 부분 | 9 |
 | 미검증(UI 화면) | 6 |
 | 미충족(구현 없음) | 0 |
 
@@ -44,7 +44,7 @@
 
 ## 4. H3 통과 전에 남은 것
 
-1. **PH1-RN 남은 연결**: RN Fork·Client·Core API(`rn.status`·`rn.send`)·Daemon 연결은 끝났습니다(W·L). 확장의 RN 상태·사유·버전 표시와 `telos.rnSend`의 접수·Receipt 분리 표시도 구현했습니다(`a85a605`, 단위 W·L·Extension Host W). 실제 화면 확인만 남았습니다(COMM-05·08, UI-10). RN 설치·제거는 독립 도구 `telos-rn setup`이 맡고 Core에 설치 명령을 두지 않기로 했습니다(OD-40, CFG-03·E2E-09 충족).
+1. **PH1-RN 남은 연결**: RN Fork·Client·Core API(`rn.status`·`rn.send`)·Daemon 연결은 끝났습니다(W·L). 확장의 RN 상태·사유·버전 표시와 `telos.rnSend`의 접수·Receipt 분리 표시도 구현했습니다(`a85a605`, 단위 W·L·Extension Host W). 실제 화면 확인만 남았습니다(COMM-05·08, UI-10). RN 설치·제거는 독립 도구 `telos-rn setup`이 맡고 Core에 설치 명령을 두지 않기로 했습니다(OD-40, CFG-03·E2E-09 충족). 실제 사용자 설정 설치(RN-01)도 W·L에서 끝났습니다(OD-43, [PH1-RN §9](../PH1-RN/README.md)).
 2. **Linux 실제 Provider E2E**: 끝났습니다. Antigravity는 Linux 실환경 13/13과 E2E-01(Codex 마스터·초안, Agy 검토·요약)이 통과했습니다. Remote SSH에서는 Agy를 `hidden`으로 써야 인증되며, Psyki-NAS Host 설정에 넣었습니다(OD-42). Claude는 사용자가 NAS에서 다시 로그인한 뒤 실환경 17/17(CLI 2.1.358)과 Phase 1 E2E 3개(e2e01·coding·e2e14, 마스터·Worker Claude `haiku`, 검토 Agy `hidden`, 127.75초)가 통과했습니다. Linux 승인 경로 증거를 추가했습니다(`edce791`).
 3. **Remote SSH와 확장 화면 확인**: UI-01~04·06, AGENT-05, R 환경(SESS-03, OPS-01, UI-07, E2E-07)이 남았습니다. 실제 VS Code 화면은 사용자 확인이 필요합니다(OD-23).
 4. **이월 P1-5·P1-4(HOST)**: 끝났습니다. Windows 정상 종료는 stdin EOF만 쓰고 결과를 구분해 남기며 SB-12는 제한으로 유지합니다(OD-41). Linux Local API 대체 경로와 다른 사용자 거부(SB-13)는 NAS에서 확인했습니다([증거](P1_5_HOST_PROCESS.md)). SAFE-03의 Claude·Agy Linux 실환경도 통과했습니다.
