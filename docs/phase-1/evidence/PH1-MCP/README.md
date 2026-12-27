@@ -91,6 +91,7 @@
 | 같은 시험, `TELOS_H1_PROVIDER=agy TELOS_H1_MODEL=gemini-4-carbon-low` | 2026-12-27 | Windows 11 x64 / Psyki-HOME, Antigravity CLI 1.6.4 | 같음 | 1개 통과. Run 21.3초 `succeeded`, 도구 `mcp(telos-task_telos/get_agent_status)`·`mcp(telos-task_telos/report_task_result)`, 출력·보고·자격 폐기 같음 | 0 | 실환경(모델 호출) |
 | 같은 시험(Claude·Antigravity) | 2026-12-27 | Linux x64 / Psyki-NAS | 같음 | 실패(환경). Claude: `authentication` "OAuth session expired and could not be refreshed"(0.8초), Antigravity: `authentication` "authentication failed or timed out"(0.5초). Provider가 모델을 부르기 전에 끝남 | 101 | 실환경, 인증 필요 |
 | 같은 시험 4개(Claude `haiku`, 재로그인 뒤) | 2026-12-27 | Linux x64 / Psyki-NAS (`62be5c0`, Claude 2.1.358) | 같음 | 4개 통과(50.01초): Task MCP 보고, 자식 위임, 동시 실행 1 위임 거부, 상충 자료 → 마스터 질문. 시험 세션 폴더 삭제 | 0 | 실환경(모델 호출) |
+| 같은 시험 4개, `TELOS_H1_PROVIDER=agy TELOS_H1_MODEL=gemini-4-carbon-low TELOS_E2E_HIDDEN_LISTING=agy` | 2026-12-27 | Linux x64 / Psyki-NAS (`62be5c0`, agy 1.6.4) | 통과(필수 아님) | 3개 통과(보고·위임·동시 실행 거부). E2E-02 1개 실패(두 번 재현): Agy Worker가 읽기 전용 Task에서 `Bash`를 쓰려다 headless 자동 거부(`tool_denied`)로 11초 만에 Run `Failed`, Task는 재시도용 `Ready`. Core 동작은 정상이고 모델 행동 문제. 시험이 실패한 Run을 기다리느라 600초를 쓰던 것을 고침(Run 종료 감지, 진단 출력) | 101 | 실환경(모델 호출) |
 
 | 시험 | 확인 |
 |---|---|
