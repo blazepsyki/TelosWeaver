@@ -619,7 +619,14 @@ async fn real_conflicting_inputs_lead_the_master_to_ask_the_user() {
             Duration::from_secs(600),
         )
         .await
-        .unwrap();
+        .unwrap_or_else(|e| {
+            // 끝 상태에 이르지 못하면 Run 기록과 오류 이벤트를 남깁니다.
+            for r in core.store.task_runs(&task_id).unwrap() {
+                println!("run {r:?}");
+                println!("tools: {:?}", tools(&core, &r.run_id));
+            }
+            panic!("{e:?}; state: {}", plan.state_json().unwrap())
+        });
     assert_eq!(status, TaskStatus::Executed);
     let state = plan.state_json().unwrap();
     let report = state["tasks"][0]["workerReport"].clone();

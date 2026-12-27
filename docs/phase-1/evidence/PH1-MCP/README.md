@@ -75,7 +75,7 @@
 - `rn.status`는 `available: false`, `rn.send`는 `unsupported_method`입니다(PH1-RN 통합 전).
 - `tasks.inspect`의 `results`·`diffs`는 비어 있습니다. 결과 묶음은 Task MCP `get_task_result`, Diff는 `artifacts`의 `workspace-diff`로 봅니다.
 - Task MCP 자격은 Core 재시작 뒤 이어지지 않습니다. 재시작 뒤 이전 Run은 재조정 대상입니다(§14.3).
-- 실제 Provider가 `telos-weaver task-mcp`를 띄워 도구를 부르는 실환경 시험(`tests/phase1_mcp_live.rs`, H2)은 Windows의 Claude·Antigravity에서 통과했습니다(§4). Linux(`Psyki-NAS`)에서는 Claude(OAuth 세션 만료)와 Antigravity(인증 실패)가 모두 인증 단계에서 끝나 확인하지 못했습니다. 두 CLI에 다시 로그인해야 합니다. Codex는 사용량 한도가 풀린 뒤 실행합니다.
+- 실제 Provider가 `telos-weaver task-mcp`를 띄워 도구를 부르는 실환경 시험(`tests/phase1_mcp_live.rs`, H2)은 Windows의 Claude·Antigravity에서 통과했습니다(§4). Linux(`Psyki-NAS`)에서는 처음에 Claude(OAuth 세션 만료)와 Antigravity(인증 실패)가 인증 단계에서 끝났습니다. 2026-12-27 사용자의 Claude 재로그인 뒤 Claude 4개가 통과했고, Antigravity는 목록 숨김(`hidden`, OD-42)으로 인증됩니다(아래 §4). Codex는 Windows·Linux 통과(H3 기록).
 
 ## 4. 시험
 
@@ -90,6 +90,7 @@
 | `cargo test -p telos-core --test phase1_mcp_live -- --ignored` | 2026-12-27 | Windows 11 x64 / Psyki-HOME, Claude Code 2.1.358 `haiku` | 실제 Worker가 Task MCP로 보고 | 1개 통과. Run 10.9초 `succeeded`, 도구 `mcp__telos__get_agent_status`·`mcp__telos__report_task_result`(앞에 Claude의 `ToolSearch`), 출력 `answer`=`pong`, `task-report` Artifact, Run 종료 뒤 자격 파일 삭제 | 0 | 실환경(모델 호출) |
 | 같은 시험, `TELOS_H1_PROVIDER=agy TELOS_H1_MODEL=gemini-4-carbon-low` | 2026-12-27 | Windows 11 x64 / Psyki-HOME, Antigravity CLI 1.6.4 | 같음 | 1개 통과. Run 21.3초 `succeeded`, 도구 `mcp(telos-task_telos/get_agent_status)`·`mcp(telos-task_telos/report_task_result)`, 출력·보고·자격 폐기 같음 | 0 | 실환경(모델 호출) |
 | 같은 시험(Claude·Antigravity) | 2026-12-27 | Linux x64 / Psyki-NAS | 같음 | 실패(환경). Claude: `authentication` "OAuth session expired and could not be refreshed"(0.8초), Antigravity: `authentication` "authentication failed or timed out"(0.5초). Provider가 모델을 부르기 전에 끝남 | 101 | 실환경, 인증 필요 |
+| 같은 시험 4개(Claude `haiku`, 재로그인 뒤) | 2026-12-27 | Linux x64 / Psyki-NAS (`62be5c0`, Claude 2.1.358) | 같음 | 4개 통과(50.01초): Task MCP 보고, 자식 위임, 동시 실행 1 위임 거부, 상충 자료 → 마스터 질문. 시험 세션 폴더 삭제 | 0 | 실환경(모델 호출) |
 
 | 시험 | 확인 |
 |---|---|
