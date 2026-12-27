@@ -199,3 +199,19 @@ Fork는 참조의 형식만 확인합니다. Artifact 내용과 존재 여부를
 
 이번 변경의 Linux 실행, Core의 참조 포함 전송, 실제 Attached Session 전달은 미검증입니다. Linux에서는 §6의 격리 환경에서 위 시험을 실행해 주십시오. 이번 작업에서는 `taskkill`을 사용하는 Phase 0 강제 종료 시험을 실행하지 않았습니다.
 
+## 9. 실제 사용자 설정 설치 (RN-01, 2026-12-27, OD-43)
+
+사용자가 Windows·Psyki-NAS 양쪽 설치를 선택했습니다. 기준은 master `adba8a8`, `telos-rn` 0.12.11 Release입니다.
+
+| 단계 | Windows (Psyki-HOME) | Linux (Psyki-NAS) |
+|---|---|---|
+| 실행 파일 | `%LOCALAPPDATA%\telos-weaver\bin\telos-rn.exe` | `~/.local/share/telos-weaver/bin/telos-rn` |
+| `setup --dry-run` | Claude Code(`~/.claude.json` `mcpServers`, `~/.claude/settings.json` `permissions.allow`), Codex(`config.toml` MCP, `hooks.json` Hook 5개), Gemini CLI(`settings.json` MCP·Hook 5개), Copilot CLI(MCP·Hook 파일) | 같음 |
+| `setup` | 종료 0 | 종료 0 |
+| `doctor` | 네 에이전트 `wired up`, Daemon 실행 중, 팀 없음 | 같음 |
+| Claude 반영 | `claude mcp list`: `telos-rn ✔ Connected` | 같음 |
+| Codex 반영 | `codex exec`(gpt-6-luna, 읽기 전용): `mcp__telos_rn__ask_user`·`check_inbox`·`list_team`·`send_message`. 시험 Thread Archive | 같음, 시험 Thread Archive |
+| Core 설정 해석 | `rnExecutable` 해석·파일 존재(임시 시험, 커밋 안 함) | 같음, `providers.agy.vscodeListing = hidden`도 확인 |
+| Core 연동 | `phase1_api::rn_send_through_the_api_reaches_a_cli_mailbox_once` 통과(3.42초) | 같은 시험 통과, `host_linux`: 실제 Daemon이 설치본을 띄워 health `rn` ok(`rpc 0.1`, Fork `adba8a8`), `rn.status` available |
+
+제한: Antigravity CLI는 `~/.gemini/settings.json`을 읽지 않아(`agy mcp list`: 서버 없음) RN이 연결되지 않습니다(RN-04, P1). Codex Hook은 Codex가 처음 실행할 때 사용자가 승인해야 합니다. 실제 설정의 제거는 사용자가 설치 유지를 선택해 실행하지 않았고, 제거 절차는 격리 Home 시험으로 판정합니다(§4).
