@@ -5,6 +5,7 @@
 //! 출력 계약을 채웁니다. Local API 서버·Task MCP 자격·stdio 하위 명령은 모두 실제 것입니다.
 //!
 //! 기본 Provider는 Claude(`haiku`)입니다. `TELOS_H1_PROVIDER`·`TELOS_H1_MODEL`로 바꿀 수 있습니다.
+//! `TELOS_E2E_HIDDEN_LISTING`(쉼표 구분 Provider)은 해당 Provider를 VS Code 목록 숨김(`hidden`)으로 실행합니다(OD-42).
 //! 실행: `cargo test -p telos-core --test phase1_mcp_live -- --ignored --nocapture`
 
 #[path = "fixtures/workspace/mod.rs"]
@@ -174,10 +175,17 @@ async fn open(name: &str, extra: &str) -> Live {
         serde_json::to_string(&discovery.outcome).unwrap()
     );
     let board = Arc::new(LaunchBoard::default());
+    let mut defaults = LaunchDefaults::default();
+    // Linux Remote SSH처럼 확장 데이터 폴더에 인증이 없을 때 (OD-42).
+    if let Ok(list) = std::env::var("TELOS_E2E_HIDDEN_LISTING") {
+        defaults
+            .hidden_listings
+            .extend(list.split(',').filter(|p| !p.is_empty()).map(String::from));
+    }
     let (adapters, notes) = phase1_adapters(
         HOST,
         &board,
-        &LaunchDefaults::default(),
+        &defaults,
         std::slice::from_ref(&discovery),
         runtime,
     )
@@ -600,19 +608,42 @@ async fn real_conflicting_inputs_lead_the_master_to_ask_the_user() {
         },
     )
     .await;
-    let status = plan
-        .wait_for(
-            &task_id,
-            &[
-                TaskStatus::Executed,
-                TaskStatus::Failed,
-                TaskStatus::Interrupted,
-            ],
-            Duration::from_secs(600),
-        )
-        .await
-        .unwrap();
-    assert_eq!(status, TaskStatus::Executed);
+    // 실패한 Run의 Task는 재시도할 수 있게 `Ready`로 돌아가므로 Task 상태만 기다리지 않고 Run 종료도 봅니다.
+    let deadline = std::time::Instant::now() + Duration::from_secs(600);
+    let status = loop {
+        let status = core.store.task(&task_id).unwrap().unwrap().status;
+        let run_ended = core
+            .store
+            .task_runs(&task_id)
+            .unwrap()
+            .last()
+            .is_some_and(|r| {
+                matches!(
+                    r.status,
+                    RunStatus::Failed | RunStatus::Cancelled | RunStatus::Interrupted
+                )
+            });
+        if matches!(
+            status,
+            TaskStatus::Executed | TaskStatus::Failed | TaskStatus::Interrupted
+        ) || (run_ended && status == TaskStatus::Ready)
+            || std::time::Instant::now() > deadline
+        {
+            break status;
+        }
+        tokio::time::sleep(Duration::from_secs(1)).await;
+    };
+    if status != TaskStatus::Executed {
+        // 끝 상태에 이르지 못하면 Run 기록과 오류 이벤트를 남깁니다.
+        for r in core.store.task_runs(&task_id).unwrap() {
+            println!("run {r:?}");
+            println!("tools: {:?}", tools(&core, &r.run_id));
+        }
+        panic!(
+            "task {task_id} is {status:?}; state: {}",
+            plan.state_json().unwrap()
+        );
+    }
     let state = plan.state_json().unwrap();
     let report = state["tasks"][0]["workerReport"].clone();
     println!("worker report: {report}");

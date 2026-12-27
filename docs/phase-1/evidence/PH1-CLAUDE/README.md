@@ -143,8 +143,7 @@
 |---|---|---|
 | `send_input` | 설계상 미지원 | §2.6. `env_mid_turn_message_joins_the_turn_only_at_a_tool_boundary`로 재확인 |
 | 특정 Turn 기준 Resume·Fork(`sourceTurnId`) | 미지원 | 2.1.325 `--help`에 Turn 지정 옵션 없음(`--resume`, `--fork-session`, `--session-id`뿐). 실행 전 거부 유지 |
-| Linux의 새 기능 전부(사전 점검, Task MCP, Capsule, 실시간 승인) | 미검증 | `psyki-nas` 공용 Clone이 없어 실행하지 못함. Linux에서 `answer_approval`은 증거가 없어 `unverified`로 보고됨 |
-| Linux·2.1.325의 기존 기능 | 미검증(판정은 `supported`) | 실환경 시험은 2.1.310뿐. 같은 major.minor + 사전 점검 통과 규칙으로 `supported`가 됨. Linux에서 사전 점검 자체도 실행하지 못함 |
+| Linux의 새 기능(사전 점검, Task MCP, Capsule, 실시간 승인) | 실환경 통과(2026-12-27 추가) | `psyki-nas` CLI 2.1.358에서 17개 통과(§4.4). 증거 표에 Linux 2.1.358 기본·목록·승인 추가(`edce791`), 사전 점검 실행에서 `answer_approval` `Supported`(`EnvironmentTested`) |
 | 실제 Task MCP 서버(`telos-weaver` stdio 하위 명령) 연결 | 미검증 | 서버가 아직 없어 시험용 서버로 확인 |
 | 연결에 실패하는 MCP 서버의 실환경 동작 | Mock만 | `init` 출력의 상태를 `failed`로 바꾼 Fixture로 확인 |
 | 승인 요청 여러 개 동시 대기, 처리하지 않는 제어 요청 응답 | Mock만 | 실환경에서는 요청 1개만 확인 |
@@ -224,6 +223,19 @@ Adapter를 고치기 전에 CLI를 직접 실행해 Protocol을 확인했습니�
 | `--mcp-config` + strict 도구 호출 | `--tools ""`에서도 `mcp__<서버>` 규칙으로 MCP 도구 호출 | `dfa979a0-75e3-469c-8b52-2e23fc9342a9` |
 | strict 유무의 `mcp_status`, 모델 호출 없음 | §2.3 | 없음 |
 
+### 4.4 Linux 실환경 (2026-12-27 추가)
+
+명령(`psyki-nas`, CLI 2.1.358, master `af19b8d`, `TELOS_HOST_ID=psyki-nas`):
+
+```text
+TELOS_CLAUDE_CLI=~/.vscode-server/extensions/anthropic.claude-code-2.1.358-linux-x64/resources/native-binary/claude \
+  cargo test --offline -p telos-adapters --test claude_environment -- --ignored --test-threads=1 --nocapture
+```
+
+결과: **17개 통과, 0개 실패, 94.41초, 종료 상태 0.** 사전 점검 30개 항목 통과(0.66초). Strict MCP 설정에서 주입한 서버만 연결(`injected=connected others=0`).
+새 증거(`edce791`)를 넣은 뒤 `env_preflight_passes_and_capabilities_follow_the_evidence`를 다시 실행해 `answer_approval`이 `Supported`·`EnvironmentTested`로 보고되는 것을 확인했습니다(1.39초).
+시험이 만든 `~/.claude/projects/-tmp-telos-claude-env-*` 18개는 시험 뒤 지웠습니다.
+
 ## 5. 반례 결과
 
 | 반례 | 결과 | 종류 |
@@ -289,8 +301,8 @@ Adapter를 고치기 전에 CLI를 직접 실행해 Protocol을 확인했습니�
 | SB-07 | 미구현 | Adapter 부분 해소(§4로 이동). Windows 2.1.325 실환경 통과, `answer_approval` `supported`(Windows). Core 측(판단·라우팅·UI)은 P1-2의 다른 작업 | `env_live_approval_allow_and_deny`, `env_live_approval_cancel_before_answer` |
 | SB-10 (Claude 부분) | 미검증(`unverified`) | 해소. H0 기준으로 판정해 Windows·Linux에서 `supported`(같은 버전 증거 또는 같은 major.minor + 사전 점검) | `detect_reports_tested_versions_as_supported`, `env_preflight_passes_and_capabilities_follow_the_evidence`, `env_resume_and_fork` |
 | SB-11 | 미구현 | 유지(Core의 Capsule 조립이 남음). "Adapter는 `fresh`와 같이 처리"를 "Claude Adapter는 새 세션으로 시작하고 `capsuleVersionId` 없는 요청을 거부, 실환경 통과"로 갱신 | `capsule_starts_a_new_session_with_the_capsule_body`, `env_capsule_is_a_new_session_without_the_previous_conversation` |
-| 새 항목 | — | Claude `answer_approval`(Linux): 미검증. `psyki-nas`에서 `env_live_approval_*` 실행 | Linux 증거 없음 |
-| 새 항목 | — | Claude Task MCP 주입·Capsule·사전 점검(Linux): 미검증. `psyki-nas`에서 해당 실환경 시험 실행 | Linux 미실행 |
+| 새 항목 | — | Claude `answer_approval`(Linux): 해소(2026-12-27). `psyki-nas` 2.1.358 `env_live_approval_*` 통과 | §4.4 |
+| 새 항목 | — | Claude Task MCP 주입·Capsule·사전 점검(Linux): 해소(2026-12-27). `psyki-nas` 2.1.358 통과 | §4.4 |
 | 새 항목 | — | Claude Task MCP의 실제 서버 연결: 미검증. PH1-MCP 통합 뒤 확인 | 시험용 서버로만 확인 |
 
 ## 8. 시험 세션
@@ -345,7 +357,7 @@ Adapter를 고치기 전에 CLI를 직접 실행해 Protocol을 확인했습니�
 
 **확인하지 못한 것**
 
-1. Linux(`psyki-nas`) 전체. Mock 시험도 Linux에서 실행하지 않았습니다.
+1. Linux(`psyki-nas`) 전체. Mock 시험도 Linux에서 실행하지 않았습니다. → 2026-12-27 해소: 실환경 17개 통과(§4.4), Workspace 시험은 PH1-INTEGRATION H3 기록.
 2. 사전 점검의 세 번째 실행이 세션을 만들지 않는다는 것은 2.1.325에서만 확인했습니다. 사용자 수준 Hook(`SessionStart` 등)이 그 실행에서 도는지는 확인하지 않았습니다.
 3. 실제 `telos-weaver` MCP 서버, 연결에 실패하는 서버의 실환경 동작, 승인 요청 여러 개 동시 대기.
 4. 실환경의 승인 대상은 `Write` 하나입니다. `Bash`·MCP 도구의 승인 요청은 Mock으로만 확인했습니다.

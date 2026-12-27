@@ -981,15 +981,10 @@ async fn detect_reports_tested_versions_as_supported() {
     // 수단이 계약과 맞지 않는 기능은 계속 `unsupported`와 사유입니다 (SB-06).
     assert_eq!(state(&caps, keys::SEND_INPUT), CapabilityState::Unsupported);
     assert!(reason(&caps, keys::SEND_INPUT).contains("new resumed run"));
-    // Adapter 승인 경로의 증거는 Windows 2.1.325뿐입니다. 2.1.310은 같은 major.minor라 사전 점검으로 인정됩니다.
+    // Adapter 승인 경로의 증거는 Windows 2.1.325와 Linux 2.1.358입니다. 2.1.310은 같은 major.minor라 사전 점검으로 인정됩니다.
     let approval = &caps[keys::ANSWER_APPROVAL];
-    if cfg!(windows) {
-        assert_eq!(approval.state, CapabilityState::Supported);
-        assert!(reason(&caps, keys::ANSWER_APPROVAL).contains("passed the preflight checks"));
-    } else {
-        assert_eq!(approval.state, CapabilityState::Unverified);
-        assert!(reason(&caps, keys::ANSWER_APPROVAL).contains("no environment test has passed"));
-    }
+    assert_eq!(approval.state, CapabilityState::Supported);
+    assert!(reason(&caps, keys::ANSWER_APPROVAL).contains("passed the preflight checks"));
     assert!(reason(&caps, keys::ANSWER_APPROVAL).contains("ClaudeApprovals::Prompt"));
 }
 
