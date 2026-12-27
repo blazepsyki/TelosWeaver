@@ -393,7 +393,7 @@ Pop-Location
 
 ## C1. 확인한 사실과 아직 확인하지 않은 동작
 
-> **2026-12-27 추가 (agy 1.6.4, 확장 1.14.0):** `-p`와 `--input-format stream-json` 헤드리스 대화는 `--app_data_dir=antigravity --project <프로젝트>`로 실행해도 요약 색인에 `non_top_level = 1`로 기록돼 확장 목록에 나오지 않습니다. 로컬 대화형 CLI(`agy --app_data_dir=antigravity --conversation <ID>`)나 `agy acp` 세션에서 Turn을 한 번 보내면 `non_top_level = 0`이 되어 목록에 올라옵니다. 위임을 마친 대화는 [agy_acp_touch.py](phase-1/evidence/PH1-INTEGRATION/agy_acp_touch.py)로 올립니다(OD-44). 한 번 올린 뒤 다시 헤드리스로 이어 쓰면 다시 숨겨지는지는 확인하지 않았습니다. 아래 표의 버전·동작은 1.4.7 기준입니다.
+> **2026-12-27 추가 (agy 1.6.4, 확장 1.14.0):** `-p`와 `--input-format stream-json` 헤드리스 대화는 `--app_data_dir=antigravity --project <프로젝트>`로 실행해도 요약 색인에 `non_top_level = 1`로 기록돼 확장 목록에 나오지 않습니다. 로컬 대화형 CLI(`agy --app_data_dir=antigravity --conversation <ID>`)나 `agy acp` 세션에서 Turn을 한 번 보내면 `non_top_level = 0`이 되어 목록에 올라옵니다. 위임을 마친 대화는 [agy_acp_touch.py](phase-1/evidence/PH1-INTEGRATION/agy_acp_touch.py)로 올립니다(OD-44). 확장 허브가 이미 그 대화를 알고 있으면 허브 원본(`agyhub_summaries_proto.pb`)의 숨김 값이 우선하므로, 허브가 다시 떠도 숨겨진 채 남을 수 있습니다. 그때는 허브를 끈 뒤 원본의 해당 항목에서 17.25·17.12 필드를 빼야 했습니다(2026-12-27 확인). 한 번 올린 뒤 다시 헤드리스로 이어 쓰면 다시 숨겨지는지는 확인하지 않았습니다. 아래 표의 버전·동작은 1.4.7 기준입니다.
 
 | 항목 | 근거와 확인 결과 |
 |---|---|
