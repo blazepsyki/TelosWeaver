@@ -5,6 +5,7 @@
 //! 출력 계약을 채웁니다. Local API 서버·Task MCP 자격·stdio 하위 명령은 모두 실제 것입니다.
 //!
 //! 기본 Provider는 Claude(`haiku`)입니다. `TELOS_H1_PROVIDER`·`TELOS_H1_MODEL`로 바꿀 수 있습니다.
+//! `TELOS_E2E_HIDDEN_LISTING`(쉼표 구분 Provider)은 해당 Provider를 VS Code 목록 숨김(`hidden`)으로 실행합니다(OD-42).
 //! 실행: `cargo test -p telos-core --test phase1_mcp_live -- --ignored --nocapture`
 
 #[path = "fixtures/workspace/mod.rs"]
@@ -174,10 +175,17 @@ async fn open(name: &str, extra: &str) -> Live {
         serde_json::to_string(&discovery.outcome).unwrap()
     );
     let board = Arc::new(LaunchBoard::default());
+    let mut defaults = LaunchDefaults::default();
+    // Linux Remote SSH처럼 확장 데이터 폴더에 인증이 없을 때 (OD-42).
+    if let Ok(list) = std::env::var("TELOS_E2E_HIDDEN_LISTING") {
+        defaults
+            .hidden_listings
+            .extend(list.split(',').filter(|p| !p.is_empty()).map(String::from));
+    }
     let (adapters, notes) = phase1_adapters(
         HOST,
         &board,
-        &LaunchDefaults::default(),
+        &defaults,
         std::slice::from_ref(&discovery),
         runtime,
     )
