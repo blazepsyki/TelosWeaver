@@ -393,6 +393,8 @@ Pop-Location
 
 ## C1. 확인한 사실과 아직 확인하지 않은 동작
 
+> **2026-12-27 추가 (agy 1.6.4, 확장 1.14.0):** `-p`와 `--input-format stream-json` 헤드리스 대화는 `--app_data_dir=antigravity --project <프로젝트>`로 실행해도 요약 색인에 `non_top_level = 1`로 기록돼 확장 목록에 나오지 않습니다. 로컬 대화형 CLI(`agy --app_data_dir=antigravity --conversation <ID>`)나 `agy acp` 세션에서 Turn을 한 번 보내면 `non_top_level = 0`이 되어 목록에 올라옵니다. 위임을 마친 대화는 [agy_acp_touch.py](phase-1/evidence/PH1-INTEGRATION/agy_acp_touch.py)로 올립니다(OD-44). 한 번 올린 뒤 다시 헤드리스로 이어 쓰면 다시 숨겨지는지는 확인하지 않았습니다. 아래 표의 버전·동작은 1.4.7 기준입니다.
+
 | 항목 | 근거와 확인 결과 |
 |---|---|
 | 설치된 Antigravity 확장 | `google.google-antigravity` 버전 `1.9.0` (Windows 로컬 및 Linux `psyki-nas`) |
@@ -611,6 +613,8 @@ try {
    ```powershell
    python -c "import sqlite3, os; conn = sqlite3.connect(os.path.expanduser('~/.gemini/antigravity/conversation_summaries.db')); print(conn.execute('SELECT conversation_id, step_count, workspace_uris, project_id, app_data_dir FROM conversation_summaries WHERE conversation_id = ?', ('<CONVERSATION_ID>',)).fetchall())"
    ```
+
+   1.6.4 이상이면 같은 행의 `non_top_level`도 봅니다. 1이면 목록에서 빠진 상태이므로 C1의 2026-12-27 추가 내용대로 한 Turn을 보냅니다.
 
 3. VS Code(Antigravity 확장·IDE 또는 Antigravity 2.0)에서 해당 프로젝트(`TelosWeaver` 등)의 대화 목록을 확인합니다. 갱신되지 않으면 `Developer: Reload Window` 후 다시 확인합니다.
 4. 대화를 열어 사용자 요청과 응답이 정상 표시되는지 확인하고, 목록 표시와 대화 열기를 구분해 기록합니다.

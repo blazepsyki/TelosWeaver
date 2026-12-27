@@ -77,7 +77,7 @@ W와 같은 시험 폴더·설정을 NAS에 만들고 0.3을 다시 실행합니
 | UI-03 | 질문 응답, Task 취소 | W와 같음 | |
 | UI-04 | `workspace-diff` 열기 | W와 같음 | |
 | UI-07 | Reload 뒤 Core 연결 | W와 같음 | |
-| AGENT-05 | Claude Code 확장의 대화 목록. 마스터를 Agy로 바꾸려면 시험 폴더 설정의 `[master] provider = "agy"`, `model = "gemini-4-carbon-low"` | Claude Worker 대화는 목록에 보입니다. Agy Worker 대화는 `hidden`(OD-42)이라 Antigravity 확장 목록에 **보이지 않아야** 합니다 | |
+| AGENT-05 | Claude Code 확장의 대화 목록. 마스터를 Agy로 바꾸려면 시험 폴더 설정의 `[master] provider = "agy"`, `model = "gemini-4-carbon-low"` | Claude Worker 대화는 목록에 보입니다. Agy Worker 대화는 Antigravity 확장 목록에 **보이지 않아야** 합니다(R은 `hidden`, OD-42. W `listed`라도 Agy 1.6.4 헤드리스 대화는 목록에서 빠짐, OD-44) | |
 | COMM-05 | RN 메시지 보내기 | W와 같음 | |
 | OPS-01 | 연결 해제 뒤 터미널에서 `pgrep -a telos-weaver`, 재연결 | Core가 살아 있고 같은 PID에 붙음 | |
 | SESS-03 · E2E-07 | Remote 창 닫았다 다시 열기, 이어서 `pkill -f 'telos-weaver'` 뒤 Core 시작 | W와 같음 | |
