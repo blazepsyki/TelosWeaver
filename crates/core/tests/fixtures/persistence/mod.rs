@@ -85,6 +85,7 @@ pub fn run(id: &str, task_id: &str) -> RunRecord {
         host_id: "windows-local".into(),
         session_mode: SessionMode::Fresh,
         outcome: None,
+        failure_reason: None,
         created_at: AT.into(),
         finished_at: None,
     }

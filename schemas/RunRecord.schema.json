@@ -13,6 +13,13 @@
     "createdAt": {
       "type": "string"
     },
+    "failureReason": {
+      "description": "성공하지 못한 이유. Provider 오류나 Core가 결과를 받아들이지 못한 이유입니다.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
     "finishedAt": {
       "type": [
         "string",

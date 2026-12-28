@@ -283,7 +283,13 @@ impl PlanController {
                 .task_runs(&t.spec.id)
                 .map_err(store_error)?
                 .pop()
-                .map(|r| json!({"runId": r.run_id, "runStatus": r.status}));
+                .map(|r| {
+                    let mut run = json!({"runId": r.run_id, "runStatus": r.status});
+                    if let Some(reason) = r.failure_reason {
+                        run["failureReason"] = json!(reason);
+                    }
+                    run
+                });
             let versions: Vec<_> = self
                 .store
                 .task_artifacts(&t.spec.id)

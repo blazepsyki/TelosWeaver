@@ -1257,6 +1257,19 @@ async fn a_worker_over_its_time_limit_does_not_hold_the_plan() {
     let plan_id = created["result"]["planId"].as_str().unwrap().to_owned();
     let asked = question(&mut c.client, &plan_id).await;
     assert_eq!(asked["summary"], "It timed out.");
+    let run = c.core.store.task_runs("w1").unwrap().pop().unwrap();
+    assert_eq!(
+        run.failure_reason.as_deref(),
+        Some("the run exceeded its time limit")
+    );
+    assert!(
+        c.fake
+            .plans()
+            .last()
+            .unwrap()
+            .prompt
+            .contains(r#""failureReason":"the run exceeded its time limit""#)
+    );
     assert_eq!(
         c.core.store.task("w1").unwrap().unwrap().status,
         TaskStatus::Failed

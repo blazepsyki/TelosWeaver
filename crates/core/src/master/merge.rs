@@ -133,7 +133,7 @@ impl MergeOutcome {
                 "The result of task {task} was merged into {branch}. Tasks that start from now on see its files."
             ),
             MergeStatus::Denied => format!(
-                "Merging the result of task {task} into {branch} was declined. {branch} was not changed, and other tasks do not see its files."
+                "Merging the result of task {task} into {branch} was declined. {branch} was not changed, and other tasks do not see its files. This plan cannot merge it any more: do not offer that. The user can still merge the result branch with git."
             ),
             MergeStatus::Conflict => format!(
                 "The result of task {task} conflicts with {branch} in {} and was not merged. {branch} was not changed. If the work is still needed, create a new task that redoes it on the current files.",

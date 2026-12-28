@@ -92,6 +92,9 @@ pub struct RunRecord {
     pub session_mode: SessionMode,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub outcome: Option<ExecutionOutcome>,
+    /// 성공하지 못한 이유. Provider 오류나 Core가 결과를 받아들이지 못한 이유입니다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub failure_reason: Option<String>,
     pub created_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub finished_at: Option<String>,
