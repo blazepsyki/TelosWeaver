@@ -19,12 +19,13 @@
 | G0~G3 Phase 0 | 통과 확정(2026-10-26, [대조표](docs/phase-0/evidence/PH0-INTEGRATION/G3_ACCEPTANCE.md)): Windows 로컬·Linux(`psyki-nas`)·단일 Remote SSH |
 | H0 공통 계약 | 통과 확정(2026-11-16) |
 | H1 수직 경로 | 통과(2026-12-27, [기록](docs/phase-1/evidence/PH1-INTEGRATION/H1_VERTICAL.md)) |
-| H2 구성 통합 | 진행 중. 구성 요소를 모두 병합했고 `serve` 경로의 문제(SB-29~32)를 고침. H3와 함께 확정 예정 |
-| H3 Phase 1 수용 | 진행 중. [대조표](docs/phase-1/H0_ACCEPTANCE_MAP.md) 105행 중 충족 89, 부분 10, 미검증 6 ([보고](docs/phase-1/evidence/PH1-INTEGRATION/H3_REPORT.md), [화면 확인 점검표](docs/phase-1/evidence/PH1-INTEGRATION/H3_SCREEN_CHECKLIST.md)) |
+| H2 구성 통합 | 진행 중. 구성 요소를 모두 병합했고 `serve` 경로의 문제(SB-29~33)를 고침. H3와 함께 확정 예정 |
+| H3 Phase 1 수용 | 진행 중. [대조표](docs/phase-1/H0_ACCEPTANCE_MAP.md) 105행 중 충족 90, 부분 9, 미검증 6 ([보고](docs/phase-1/evidence/PH1-INTEGRATION/H3_REPORT.md), [화면 확인 점검표](docs/phase-1/evidence/PH1-INTEGRATION/H3_SCREEN_CHECKLIST.md)) |
 
 **알아 둘 제한**([지원 백로그](docs/SUPPORT_BACKLOG.md))
 
-- Worker가 고친 파일은 원본이 아니라 Task별 로컬 브랜치 `telos/ws-<Task ID>`에 커밋됩니다. 원본 브랜치에 합치는 기능은 아직 연결되지 않아 직접 `git merge`해야 하고, 각 Task는 원본의 현재 커밋에서 시작하므로 다른 Task가 만든 변경을 보지 못합니다(SB-33).
+- Worker가 고친 파일은 Task별 로컬 브랜치 `telos/ws-<Task ID>`에 커밋됩니다. Task가 끝나면 원본 브랜치에 합칠지 묻고, 허용하면 로컬 Merge Commit을 만듭니다. push는 하지 않습니다. 답하기 전에는 다음 작업으로 넘어가지 않습니다(OD-48).
+- 합치기를 거부한 결과는 브랜치에 남으며, 필요하면 직접 `git merge`합니다.
 - Core를 다시 시작하면 진행 중이던 Plan은 멈춰 있습니다. Plan에 메시지를 보내면 이어집니다.
 - Host 설정에 `[permissions]`가 있어야 합니다. 없으면 Plan을 만들 때 빠진 항목을 알려 줍니다.
 
