@@ -973,6 +973,15 @@ async fn one_goal_runs_to_completion_in_a_git_project() {
             "request_run",
             json!({"taskId": "w1", "taskRevision": 1, "session": {"mode": "fresh"}}),
         ),
+        // 결과를 돌려보내면 사유가 다음 Worker Run에 전달됩니다.
+        decision(
+            "request_rework",
+            json!({"taskId": "w1", "taskRevision": 1, "failedRunId": "$RUN", "reason": "use a friendlier greeting"}),
+        ),
+        decision(
+            "request_run",
+            json!({"taskId": "w1", "taskRevision": 1, "session": {"mode": "fresh"}}),
+        ),
         decision(
             "propose_completion",
             json!({"taskId": "w1", "taskRevision": 1, "runId": "$RUN", "artifacts": [], "summary": "done"}),
@@ -996,9 +1005,17 @@ async fn one_goal_runs_to_completion_in_a_git_project() {
         c.core.store.task("w1").unwrap().unwrap().status,
         TaskStatus::Completed
     );
-    // Turn 다섯 번과 Worker Run 한 번입니다. 질문이 열린 동안 새 Turn이 없습니다.
+    // Turn 일곱 번과 Worker Run 두 번입니다. 질문이 열린 동안 새 Turn이 없습니다.
     tokio::time::sleep(Duration::from_millis(600)).await;
-    assert_eq!(c.starts(), 6);
+    assert_eq!(c.starts(), 9);
+    let workers: Vec<bool> = c
+        .fake
+        .plans()
+        .iter()
+        .filter(|p| !p.prompt.contains("You are the master controller"))
+        .map(|p| p.prompt.contains("use a friendlier greeting"))
+        .collect();
+    assert_eq!(workers, [false, true]);
     let retry = &c.fake.plans()[1].prompt;
     assert!(
         retry.contains("Core rejected your previous decision"),
@@ -1028,7 +1045,7 @@ async fn one_goal_runs_to_completion_in_a_git_project() {
     let status = || core.store.plan(&plan_id).unwrap().unwrap().value.status;
     assert_eq!(status(), PlanStatus::Completed);
     tokio::time::sleep(Duration::from_millis(600)).await;
-    assert_eq!(c.starts(), 6);
+    assert_eq!(c.starts(), 9);
 
     // 끝낸 Plan도 메시지를 보내면 이어지고, 취소하면 Plan이 닫힙니다.
     c.reply([decision(

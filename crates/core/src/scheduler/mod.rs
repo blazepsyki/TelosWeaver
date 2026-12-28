@@ -183,6 +183,9 @@ pub struct DeadlineReport {
     pub expired_waits: Vec<String>,
 }
 
+/// 재작업 사유를 두는 멱등 기록 범위입니다. 키는 반려된 Run ID, 결과는 `telos_schema::ReworkRequest`입니다.
+pub const REWORK_SCOPE: &str = "scheduler.rework";
+
 #[async_trait]
 pub trait Scheduler: Send + Sync {
     /// 마스터(또는 사용자)가 정한 Task들을 등록합니다. 의존성·순환·부모·깊이·Plan 전체 Task 상한을 검사하고,
@@ -222,6 +225,7 @@ pub trait Scheduler: Send + Sync {
     ) -> Result<AcceptedResult, SchedulerError>;
 
     /// 재작업: 실행이 끝난 Task를 `Ready`로 되돌립니다. 재작업 상한을 넘으면 거부합니다 (§9.4).
+    /// 사유는 반려된 Run에 묶어 저장하고([`REWORK_SCOPE`]), 다음 Run의 Context Snapshot에 들어갑니다.
     async fn request_rework(
         &self,
         actor: Actor,

@@ -1766,7 +1766,7 @@ impl Scheduler for TaskScheduler {
         &self,
         actor: Actor,
         task_id: &str,
-        _reason: &str,
+        reason: &str,
     ) -> Result<TaskRecord> {
         let _gate = self.gate.lock().await;
         Self::deny_worker(&actor)?;
@@ -1798,7 +1798,26 @@ impl Scheduler for TaskScheduler {
         }
         work.transition(task_id, TaskStatus::Ready)?;
         let record = work.task(task_id)?.clone();
-        self.commit(work.into_writes())?;
+        let mut writes = work.into_writes();
+        // 반려된 Run마다 사유 하나입니다. 다음 Run의 문맥 구성이 읽습니다.
+        if let Some(run) = self.revision_runs(&task)?.last()
+            && store
+                .idempotency(super::REWORK_SCOPE, &run.run_id)
+                .map_err(store_error)?
+                .is_none()
+        {
+            let request = telos_schema::ReworkRequest {
+                run_id: run.run_id.clone(),
+                reason: reason.to_owned(),
+            };
+            writes.push(self.idempotency_write(
+                super::REWORK_SCOPE,
+                &run.run_id,
+                digest(&request),
+                serde_json::json!(request),
+            ));
+        }
+        self.commit(writes)?;
         Ok(record)
     }
 
