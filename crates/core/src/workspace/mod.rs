@@ -24,9 +24,13 @@ pub enum WorkspaceError {
     SourceChanged {
         reason: String,
     },
-    /// 승인 Revision과 현재 Revision 불일치, Merge 충돌 등
+    /// 승인 Revision과 현재 Revision 불일치 등
     MergeRejected {
         reason: String,
+    },
+    /// 원본 Branch의 변경과 같은 곳을 고쳐 합칠 수 없음. 원본은 그대로입니다.
+    MergeConflict {
+        files: Vec<String>,
     },
     Git {
         message: String,
@@ -34,6 +38,14 @@ pub enum WorkspaceError {
     Storage {
         message: String,
     },
+}
+
+/// Task가 쓰는 Workspace ID입니다. 계약에 없으면 `ws-<Task ID>`입니다 (§10).
+pub fn workspace_id_of(task: &telos_schema::TaskSpec) -> String {
+    task.workspace
+        .workspace_id
+        .clone()
+        .unwrap_or_else(|| format!("ws-{}", task.id))
 }
 
 #[async_trait]

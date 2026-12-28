@@ -3,7 +3,7 @@ const assert = require("node:assert/strict");
 const fs = require("node:fs/promises");
 const { CoreConnection, launchCore } = require("../dist/core");
 const { CoreClient } = require("../dist/client");
-const { server, reply, environment, hello, health } = require("./helpers.cjs");
+const { server, reply, replyError, environment, hello, health } = require("./helpers.cjs");
 const waitFor = async (predicate, timeoutMs = 4000) => {
   const until = Date.now() + timeoutMs;
   while (!predicate()) {
@@ -108,6 +108,39 @@ test("reconnection rereads rotated credentials and never restarts the daemon", a
   await waitFor(() => hellos === 2 && connection.state.phase === "connected");
   assert.equal(connection.state.hello.hostId, "fixture-host");
 });
+test("a token rotated during the handshake is reread once and a wrong token still fails", async (t) => {
+  const setup = await environment();
+  const fresh = "b".repeat(64);
+  const seen = [];
+  let rotate = true;
+  const core = await server(async (request, socket) => {
+    if (request.method === "core.hello") {
+      seen.push(request.params.token);
+      // 새 Core는 주소를 연 뒤 토큰을 바꾸므로, 거부가 도착할 때는 새 토큰이 이미 있습니다.
+      if (rotate) await fs.writeFile(setup.location.tokenPath, fresh);
+      if (request.params.token === fresh && rotate) reply(socket, request, hello);
+      else replyError(socket, request, "unauthenticated");
+    } else reply(socket, request, health);
+  }, setup.location.endpoint);
+  const connection = new CoreConnection();
+  t.after(async () => {
+    connection.disconnect();
+    await core.close();
+    await setup.close();
+  });
+  const options = { executable: "unused", env: setup.env };
+  await connection.connect(setup.root, options);
+  assert.equal(connection.state.phase, "connected");
+  assert.deepEqual(seen, [setup.token, fresh]);
+
+  rotate = false;
+  seen.length = 0;
+  await assert.rejects(connection.connect(setup.root, options), {
+    code: "unauthenticated",
+  });
+  assert.deepEqual(seen, [fresh]);
+});
+
 test("a late handshake cannot revive a disconnected connection", async (t) => {
   const env = await environment();
   t.after(env.close);

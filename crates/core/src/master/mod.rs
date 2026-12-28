@@ -11,12 +11,14 @@
 //!   Scheduler로 집행합니다(PH1-MASTER).
 
 mod controller;
+mod merge;
 mod output;
 mod plan;
 mod progress;
 pub mod questions;
 
 pub use controller::{MasterController, MasterSettings, MasterTurn, PlanTaskView, RunExecutor};
+pub use merge::{MERGE_ACTION, MergeOffer, MergeOutcome, MergeStatus, SourceMerges};
 pub use output::{MasterOutput, master_prompt, parse_master_output};
 pub use plan::{PlanController, PlanDeps, PlanError, PlanSettings, PlanTurn};
 pub use progress::{AutoProgress, MAX_AUTO_TURNS, MAX_STALLED_TURNS, NextStep, PlanView};

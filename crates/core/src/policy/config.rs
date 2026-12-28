@@ -150,11 +150,7 @@ impl ConfigPolicy {
         }
         // `git-worktree`는 Core가 상태 디렉터리에 만든 Worktree에만 쓰고 원본은 바꾸지 않습니다 (§10, OD-46).
         if !task.workspace.read_only && mode != WorkspaceMode::GitWorktree {
-            let id = task
-                .workspace
-                .workspace_id
-                .clone()
-                .unwrap_or_else(|| format!("ws-{}", task.id));
+            let id = crate::workspace::workspace_id_of(task);
             if !permissions.writable_workspace_ids.contains(&id) {
                 return Err(PolicyDenial::new(
                     "permissions.writableWorkspaceIds",

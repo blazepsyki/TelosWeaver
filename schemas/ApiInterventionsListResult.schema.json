@@ -14,6 +14,22 @@
     "interventions"
   ],
   "$defs": {
+    "ArtifactVersionRef": {
+      "type": "object",
+      "properties": {
+        "artifactId": {
+          "type": "string"
+        },
+        "versionId": {
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "artifactId",
+        "versionId"
+      ]
+    },
     "Intervention": {
       "description": "사용자 개입 요청입니다 (UI-03, §17 Approval / Intervention).",
       "type": "object",
@@ -53,6 +69,13 @@
         },
         "summary": {
           "type": "string"
+        },
+        "targets": {
+          "description": "승인 대상 Artifact. 결정하기 전에 열어 볼 내용입니다(원본 반영은 변경 Diff).",
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/ArtifactVersionRef"
+          }
         },
         "taskId": {
           "type": [

@@ -47,8 +47,8 @@
 | SB-25 | Core | 검증 종류 `assertion`·`ai-review`·`visual`·`custom`, `schema`의 전체 JSON Schema 평가 | 미구현(P1) | Spec §11.1 P1 범위. `schema`는 JSON 해석·`expectedType`·`requiredKeys`만 검사([PH1-VALIDATION 증거](phase-1/evidence/PH1-VALIDATION/README.md) §3) | Phase 2 검증 확장 |
 | SB-26 | Core(Windows) | 다중 호출 프록시 실행 파일(`rustup`의 `cargo.exe` 등)을 검증 명령으로 실행 | 미지원 | `runtime/windows.rs`가 실행 경로를 정규화해 `argv[0]`이 대상 파일 이름으로 바뀌어 프록시가 `rustup`으로 동작(PH1-VALIDATION 증거 §6) | 정규화 전 이름을 `argv[0]`에 유지 |
 | SB-28 | Core | 비밀정보 마스킹의 형식 목록 밖 비밀, Local API 토큰, 실제 Provider 출력 확인 | 미검증 | SAFE-04는 Provider 이벤트·검증 로그에 대해 알려진 값과 흔한 형식으로 구현(OD-37, [증거](phase-1/evidence/PH1-INTEGRATION/SAFE04_MASKING.md)). 모양 기반이라 목록 밖 형식은 지나갈 수 있음 | 실환경 출력 확인, 형식 추가 |
-| SB-33 | Core `serve`·확장 | Worktree 결과를 원본 Branch에 반영, 앞 Task의 변경을 이어받는 Task | 미구현(연결 없음) | `WorkspaceManager::merge`는 구현·시험했지만(GIT-05) 부르는 마스터 결정·API·화면이 없음. Worktree는 항상 원본의 현재 HEAD에서 만들어 다른 Task의 결과가 들어가지 않음. 지금은 결과 Branch(`telos/ws-<Task ID>`)를 마스터 상태와 마지막 질문에 알려 주고, 같은 파일을 다루는 일은 Task 하나로 묶도록 마스터에게 안내함 | 승인 뒤 반영하는 API·개입 항목 추가, Task의 시작 Commit을 의존 Task 결과로 정하는 방식 결정 |
 | SB-34 | Core | 검증 실패 사유의 Worker 전달 | 미구현(P1) | 필수 검증이 실패하면 Task가 바로 `Ready`가 되고, 다음 Worker Run의 입력에는 실패 내용이 없음. 마스터의 `request_rework` 사유는 전달됨(v1.5.31) | Phase 2 VERIFY-05(실패 근거 기반 재작업) |
+| SB-35 | Core(Windows) | Worker 실행은 정상 종료했는데 결과 정리에서 Run이 실패한 사례의 원인 | 원인 미확인(1회) | 2026-12-28 실제 `serve` 시험 11회 중 1회. `workspace-diff`가 등록되지 않아 고정(Commit) 또는 Diff 단계로 보이며, 자동 재시도는 성공함. 당시에는 실패 이유를 저장하지 않아 원인을 알 수 없고 다시 나타나지 않음. 지금은 `RunRecord.failureReason`에 남음([증거](phase-1/evidence/PH1-INTEGRATION/H3_SERVE.md) §5) | 다시 나타나면 기록된 이유로 원인 확인 |
 
 ### 3.3 확장·환경
 
@@ -83,3 +83,4 @@
 | SB-30 권한 설정이 없을 때 이유 없이 멈춤 | 2026-12-28 `plans.create`가 마스터·Worker 권한을 먼저 검사해 `forbidden`과 고칠 설정 항목을 돌려주고, 확장이 안내 문장으로 보여 줌. 기본 권한은 두지 않음 | [serve E2E](phase-1/evidence/PH1-INTEGRATION/H3_SERVE.md) |
 | SB-31 실행 중 정해지는 Worktree의 쓰기를 허용할 수 없음 | 2026-12-28 `git-worktree` 쓰기는 `workspaceModes` 허용으로 충분하게 함(OD-46, 사용자 결정) | [serve E2E](phase-1/evidence/PH1-INTEGRATION/H3_SERVE.md) |
 | SB-32 마스터가 메시지 하나에 Turn 하나만 실행해 Plan이 스스로 진행되지 않음. 실행·대기 기한도 Daemon에서 적용되지 않음 | 2026-12-28 자동 진행과 기한 확인을 Daemon에 연결(OD-47) | [serve E2E](phase-1/evidence/PH1-INTEGRATION/H3_SERVE.md) |
+| SB-33 Worktree 결과를 원본 Branch에 반영하는 경로가 없고, 다음 Task가 앞 Task의 변경을 보지 못함 | 2026-12-28 완료된 Task마다 `git-merge` 승인을 열고, 허용하면 로컬 원본 Branch에 Merge Commit을 만듦(OD-48). 실제 `serve`(Windows·Linux, Claude `haiku`)에서 뒤 Task가 앞 Task의 반영된 파일을 읽는 것까지 확인 | [serve E2E](phase-1/evidence/PH1-INTEGRATION/H3_SERVE.md) §5 |

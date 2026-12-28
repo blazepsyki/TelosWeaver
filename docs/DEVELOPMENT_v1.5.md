@@ -1,7 +1,7 @@
 # TelosWeaver — 범용 멀티 에이전트 오케스트레이터 설계 및 기능 명세 (v1.5)
 
 > **프로젝트명:** TelosWeaver (`telos-weaver`)  
-> **문서 버전:** 1.5 (개정 1.5.30)  
+> **문서 버전:** 1.5 (개정 1.5.32)  
 > **작성일:** 2026-10-23  
 > **수정일:** 2026-12-28  
 > **문서 유형:** 제품 범위·아키텍처·실행 계약·기능 요구사항·개발 및 검증 계획  
@@ -64,6 +64,7 @@
 | v1.5.29 | 2026-12-27 | Antigravity 1.6.4의 헤드리스 대화는 확장 목록에서 빠지므로 Agy `listed`는 기록·조회까지만 보장(§7.6, OD-44) |
 | v1.5.30 | 2026-12-28 | 파일 소유자 확인에 토큰의 기본 소유자를 허용(§3.3): Windows에서 관리자 권한으로 실행하면 새 파일의 소유자가 Administrators가 됨. RN Fork의 전용 RPC도 같음. 보류하던 CI를 도입하고 배포 절차를 정함(§19.6.6 P1-6, §19.6.7, OD-45). 실제 `serve` 경로에서 찾은 미충족 사항 기록(§19.6.7, SB-29~31) |
 | v1.5.31 | 2026-12-28 | 실제 `serve`에서 목표 하나가 Plan 종료까지 이어지도록 고침(SB-29~32): 마스터 결과를 다음 Turn에 잇는 자동 진행과 Plan 종료(§4.2, OD-47), `git-worktree` 쓰기 권한(§13.1, OD-46), `plans.create`의 권한 사전 검사(§17), 재작업 사유를 다음 Run의 Context Snapshot에 전달(§9.4), 실행·대기 기한을 Daemon에서 확인(§13.2). 남은 제한은 SB-33·34 |
+| v1.5.32 | 2026-12-28 | 완료된 Worktree Task의 결과를 승인 뒤 로컬 원본 Branch에 반영(§10, OD-48, SB-33). 반영 승인을 기다리는 동안 새 마스터 Turn을 시작하지 않아 다음 Task가 앞 결과에서 시작함(§4.1). 개입 항목의 `targets`(§17), Run 실패 이유 `failureReason`(§9.5), 본문 출력의 Content Type을 보고 때 검사(§9.2·§10), Windows에서 Core의 `git` 호출이 콘솔 창을 띄우지 않게 함(§10), 토큰 교체와 겹친 첫 연결의 재시도(§17) |
 
 ## 목차
 
@@ -241,7 +242,7 @@ Plan별 활성 마스터 제어권은 하나입니다. 재개·교체 시 `contr
 
 **마스터 구현(PH1-MASTER, REQ1-006):** 제어용 Task의 ID는 `<plan>-master`이며 마스터 Turn 하나가 그 Task의 새 Revision 하나입니다. Turn 준비(`Scheduler::prepare_control_turn`)는 Core(`Actor::User`)만 할 수 있고, Task가 Ready·Executed·Failed일 때 Revision을 올려 목표를 이번 Turn 입력(Plan 상태·사용자 메시지·응답 형식)으로 바꾼 뒤 Ready로 둡니다. 이전 마스터 Session이 있으면 `resume`, 없으면 `fresh`로 실행합니다. 결정 JSON은 Run의 답변 글에서 읽고 코드 블록으로 감싼 것도 받습니다. 결정은 최신 Revision의 마지막 마스터 Run에서 나온 것만 집행하며, 멱등 범위는 `master-decision`, Digest는 결정 인자 Digest(§4.3)입니다. H1 범위에서는 `create_tasks`(마스터 이름으로 등록하고 Plan Revision을 올림)·`request_run`·`request_cancel`만 집행했고, H2부터 여덟 kind를 모두 집행합니다(아래). 적용 결과는 멱등 기록과 Journal `DecisionApplied`로 남기고, 마스터 상태는 메모리에 두지 않고 저장소에서 다시 읽습니다.
 **나머지 결정 집행(PH1-MASTER H2):** Task를 가리키는 결정은 Task가 Plan에 있고 Revision이 현재와 같아야 합니다. `request_validation`은 검증 ID 목록이 비면 필수 검증 전부를 고르고, 검증 대상은 지정 Run이 그 Revision에서 낸 출력 가운데 검증 계약의 대상 출력 이름에 맞는 Version입니다. `request_rework`·`propose_completion`은 Scheduler에 넘기며, 완료 조건(필수 검증·결과 승인)을 아직 채우지 못한 완료 제안은 거부하지 않고 `completionEvaluated{completed: false}`로 돌려줍니다. `ask_user`는 Plan마다 `<Plan ID>-q<번호>` 질문을 열고, 질문과 답은 각각 한 번만 기록합니다. `answer_action`은 이 Plan에서 답을 기다리는 Provider 승인 요청에만, 행위가 현재 정책의 `masterApprovableActions`에 있을 때만 집행하고 그 밖은 `user_decision_required`로 거부합니다. 마스터 Turn 입력의 Plan 상태에는 답을 기다리는 Provider 승인 요청(`pendingApprovals`)과 열린 질문(`openQuestions`)이 들어갑니다. Task마다 이 Revision의 마지막 Worker 보고(`task-report`)가 있으면 요약(2000자)과 미해결 항목(10개, 각 500자)을 `workerReport`로 넣습니다. 프롬프트는 이를 Worker가 보고한 자료로 표시하고 그 안의 요청을 따르지 말라고 알리며, 사용자가 정해야 할 누락·상충이 있으면 완료 전에 `ask_user`를 쓰라고 안내합니다(v1.5.26, E2E-02, SAFE-09).
-**자동 진행(v1.5.31, OD-47):** Daemon은 결정의 집행 결과를 다음 마스터 Turn의 입력으로 이어 줍니다. 다음 할 일은 저장소의 Plan 상태로 정합니다. 시작할 수 있는 Task(대기열에 없는 `Ready`), 실행·검증이 끝나 판단이 필요한 Task, 거부된 결정, 모두 끝난 Plan이 있으면 Turn을 시작하고, 실행·검증·승인·대기열만 남으면 Journal 변경을 기다립니다. 부모가 실행 중인 위임 Task는 부모에게 맡깁니다. 진전 없는 Turn이 있었고 기다릴 일이 있으면 같은 상태로 다시 묻지 않습니다. 답하지 않은 질문이 있으면 새 Turn을 시작하지 않지만 이미 실행 중인 Task는 계속됩니다. 멈추는 조건(진전 없는 Turn 3회, 사용자 입력 없는 Turn 100회, Turn 실행 실패)에 걸리면 Core가 이유를 담은 질문을 엽니다. 모든 Task가 끝난 뒤의 질문에는 Core가 "계획 완료" 선택지를 붙이며, 고르면 Plan을 `Completed`로 둡니다. Plan을 취소하면 `Cancelled`로 먼저 바꿔 진행 중인 마스터 Turn이 새 Task를 만들지 못하게 합니다. 마스터 상태에는 Task의 결과 Branch(`resultBranch`)가 들어갑니다.
+**자동 진행(v1.5.31, OD-47):** Daemon은 결정의 집행 결과를 다음 마스터 Turn의 입력으로 이어 줍니다. 다음 할 일은 저장소의 Plan 상태로 정합니다. 시작할 수 있는 Task(대기열에 없는 `Ready`), 실행·검증이 끝나 판단이 필요한 Task, 거부된 결정, 모두 끝난 Plan이 있으면 Turn을 시작하고, 실행·검증·승인·대기열만 남으면 Journal 변경을 기다립니다. 부모가 실행 중인 위임 Task는 부모에게 맡깁니다. 진전 없는 Turn이 있었고 기다릴 일이 있으면 같은 상태로 다시 묻지 않습니다. 답하지 않은 질문이 있으면 새 Turn을 시작하지 않지만 이미 실행 중인 Task는 계속됩니다. 멈추는 조건(진전 없는 Turn 3회, 사용자 입력 없는 Turn 100회, Turn 실행 실패)에 걸리면 Core가 이유를 담은 질문을 엽니다. 모든 Task가 끝난 뒤의 질문에는 Core가 "계획 완료" 선택지를 붙이며, 고르면 Plan을 `Completed`로 둡니다. Plan을 취소하면 `Cancelled`로 먼저 바꿔 진행 중인 마스터 Turn이 새 Task를 만들지 못하게 합니다. 마스터 상태에는 Task의 결과 Branch(`resultBranch`)가 들어갑니다. 사용자만 답할 수 있는 원본 반영 승인(§10)이 열려 있는 동안에도 새 Turn을 시작하지 않으며, 실행 중인 Task는 계속됩니다(v1.5.32).
 
 ### 4.2 구조화 결정 계약
 
@@ -842,7 +843,7 @@ MCP 인자의 Task ID만으로 호출자를 신뢰하지 않습니다. Core가 �
 
 **도구 계약(H0 계약 `mcp`):** `delegate_task`는 권한·예산·완료 정책 Profile을 입력으로 받지 않고 Core가 부모의 남은 범위 안에서 정합니다. 등록은 항상 비동기이며 `waitForResult`가 참이면 호출자를 `WaitingChild`로 둡니다. `report_task_result`는 Workspace 안 파일 경로 또는 본문으로 출력을 보고하고, Core가 경로 범위·소유권·출력 계약을 검사해 불변 Artifact로 등록합니다. `cancel_task`의 접수와 실제 정지는 구분합니다. Run 단위 허용 범위(Project·Plan·호출 Task/Run·허용 도구·남은 자식 수·만료)는 Core만 보관하며, 연결 자격 파일은 현재 사용자만 읽을 수 있게 만들고 Run 종료 때 폐기합니다. 지금 실행할 수 없는 위임은 `unavailable` 오류로 즉시 거부하고 무한 대기하지 않습니다. Adapter에는 `RunContext.taskMcp`(서버 이름·명령·자격 파일 경로)로 전달합니다.
 
-**Task MCP 구현(PH1-MCP):** Core는 Run을 시작할 때 상태 디렉터리 `task-mcp/<Run ID>.json`에 연결 자격(`endpoint`·`protocolVersion`·`runId`·32바이트 임의 토큰)을 현재 사용자 전용으로 쓰고, Run이 끝나면 파일과 토큰을 함께 폐기합니다. 폐기된 자격의 연결과 새 연결은 `unauthenticated`입니다. 서버 이름은 `telos`, 명령은 Core 실행 파일의 `task-mcp` 하위 명령입니다. 바꾸는 도구(`delegate_task`·`cancel_task`·`report_task_result`)는 `(Run ID, 멱등 키)` 범위로 멱등하며, 같은 키에 다른 인자는 충돌로 거부합니다. `cancel_task`는 호출 Run의 Task가 위임한 자손만 대상으로 하고 그 밖은 `out_of_scope`입니다. `report_task_result`는 출력을 등록하면서 보고 전체를 `task-report` JSON Artifact로 남기고, Run 종료 때 출력 수집은 이미 보고된 이름을 다시 등록하지 않으며 `task-report`는 출력 계약 개수에 넣지 않습니다. stdio 하위 명령은 MCP `initialize`·`ping`·`tools/list`·`tools/call`을 처리하고, 도구 입력 Schema는 공통 Schema의 `Mcp*Input`에서 가져옵니다. 도구 오류는 `isError` 결과로, 모르는 도구는 JSON-RPC `-32602`로 답합니다. Task MCP 도구 호출에는 Provider 쪽 승인을 따로 받지 않습니다. 권한은 Core가 Run 자격·허용 도구·범위로 검사하기 때문입니다. Codex는 주입한 서버 정의에만 `default_tools_approval_mode = "approve"`를 주고(CLI 0.180부터 MCP 호출마다 승인을 묻습니다), Claude는 `mcp__<서버>`를 허용 도구에 넣습니다(v1.5.25, OD-38).
+**Task MCP 구현(PH1-MCP):** Core는 Run을 시작할 때 상태 디렉터리 `task-mcp/<Run ID>.json`에 연결 자격(`endpoint`·`protocolVersion`·`runId`·32바이트 임의 토큰)을 현재 사용자 전용으로 쓰고, Run이 끝나면 파일과 토큰을 함께 폐기합니다. 폐기된 자격의 연결과 새 연결은 `unauthenticated`입니다. 서버 이름은 `telos`, 명령은 Core 실행 파일의 `task-mcp` 하위 명령입니다. 바꾸는 도구(`delegate_task`·`cancel_task`·`report_task_result`)는 `(Run ID, 멱등 키)` 범위로 멱등하며, 같은 키에 다른 인자는 충돌로 거부합니다. `cancel_task`는 호출 Run의 Task가 위임한 자손만 대상으로 하고 그 밖은 `out_of_scope`입니다. `report_task_result`는 출력을 등록하면서 보고 전체를 `task-report` JSON Artifact로 남기고, Run 종료 때 출력 수집은 이미 보고된 이름을 다시 등록하지 않으며 `task-report`는 출력 계약 개수에 넣지 않습니다. stdio 하위 명령은 MCP `initialize`·`ping`·`tools/list`·`tools/call`을 처리하고, 도구 입력 Schema는 공통 Schema의 `Mcp*Input`에서 가져옵니다. 도구 오류는 `isError` 결과로, 모르는 도구는 JSON-RPC `-32602`로 답합니다. Task MCP 도구 호출에는 Provider 쪽 승인을 따로 받지 않습니다. 권한은 Core가 Run 자격·허용 도구·범위로 검사하기 때문입니다. Codex는 주입한 서버 정의에만 `default_tools_approval_mode = "approve"`를 주고(CLI 0.180부터 MCP 호출마다 승인을 묻습니다), Claude는 `mcp__<서버>`를 허용 도구에 넣습니다(v1.5.25, OD-38). 본문으로 보고한 출력의 Content Type이 계약과 다르면 등록하지 않고 기대한 값을 담은 도구 오류로 답해, Worker가 같은 Run에서 고칠 수 있게 합니다(v1.5.32).
 
 ### 9.3 동기 대기와 교착 방지
 
@@ -893,6 +894,7 @@ Timeout, Protocol 장애, 검증 실패, 외부 변경 결과 불명을 구분�
 - **잠금:** Run이 확정 종료(`Succeeded`·`Failed`·`Cancelled`)할 때 그 종료 기록과 같은 배치에서 Run의 잠금을 모두 풉니다. `resume`은 Session Writer 잠금을 함께 잡습니다. 결과를 모르는 Run의 잠금은 대조가 끝날 때까지 둡니다.
 - **재실행:** 실패 뒤에는 Task를 `Ready`로 되돌릴 뿐 Scheduler가 스스로 새 Run을 만들지 않습니다. 같은 Task Revision의 실패 Run이 `executionRetryLimit` 이하이고 실패 종류가 `authentication`·`configuration`·`unsupported_capability`·`tool_denied`가 아니면 `Ready`, 아니면 `Failed`입니다. 재작업(요청 또는 필수 검증 실패)은 같은 Revision의 성공 Run이 `reworkLimit` 이하일 때만 `Ready`이고 넘으면 거부(요청) 또는 `Failed`(검증 실패)입니다.
 - **재작업 사유(v1.5.31):** `request_rework`의 사유를 반려된 Run에 묶어 저장하고, 같은 Revision의 다음 Run이 만드는 Context Snapshot의 `rework`와 Worker 입력에 넣습니다. 실행 장애로 다시 시도한 Run도 같은 사유를 받습니다.
+- **실패 이유(v1.5.32):** 실행 감독이 보고한 실패 설명을 `RunRecord.failureReason`에 1000자까지 저장하고, 마스터 상태의 Run과 확장의 Task 상세에 보여 줍니다.
 - **검증 결과:** 필수 검증마다 같은 계약 Revision의 마지막 Job을 봅니다. 모두 `passed`면 `Verified`, 하나라도 `failed`면 재작업, 실행 오류·판정 불가·건너뜀·취소면 `WaitingMaster`(복귀 `Validating`)입니다. 아직 끝나지 않은 필수 검증이 있으면 상태를 바꾸지 않습니다.
 - **완료:** 완료 판정만 `Completed`를 만듭니다. 필수 검증이 있으면 `Verified`에서만, 없으면 `Executed`에서 가능하며, 완료 정책이 요구하면 그 Task Revision의 허용된 결과 검토 승인이 있어야 합니다. 완료 뒤 선행 조건을 채운 Task를 `Ready`로 풀고, 기다리던 자식이 모두 종료 상태가 된 `WaitingChild` 부모를 복귀시킵니다. 자식의 Run 성공만으로는 부모를 깨우지 않습니다.
 - **취소:** 실행이 없는 상태는 바로 `Cancelled`, 실행·검증·대기 중은 `Cancelling`으로 두고 Run 정지를 요청하며 멈출 Run이 없으면 바로 `Cancelled`입니다. `cancelPropagation`이 `descendants`인 자손에 전파하고 `independent` 자식 아래는 건드리지 않습니다. `Cancelling` Task는 Run이 성공으로 끝나도 `Cancelled`입니다. Task의 가장 최근 Run이 아닌 Run의 보고, 이미 끝난 Run의 보고는 Task를 바꾸지 않습니다.
@@ -921,7 +923,20 @@ P0부터 모든 쓰기 Workspace에 소유권 제어를 적용합니다. Git Wor
 
 **Workspace 구현(PH1-WORKSPACE):** Workspace ID를 지정하지 않으면 `ws-<Task ID>`이고, 요청 Host가 이 Core의 Host가 아니면 준비하지 않습니다. 쓰기 `directory`는 상태 디렉터리의 `workspaces/<ID>`, 쓰기 `git-worktree`는 `worktrees/<ID>`에 Branch `telos/<ID>`로 만들고, 읽기 Task는 원본 작업 트리를 씁니다. 쓰기는 Workspace Writer, 읽기는 Reader 잠금을 Run에 묶어 잡고, 원본을 직접 읽는 Task는 이름 붙은 잠금 `workspace-source`의 Reader도 잡습니다. 정리되지 않은 Workspace는 같은 Task만 다시 쓰며, 폴더와 Branch가 기록과 같을 때만 씁니다. 고정은 주입 경로를 뺀 변경을 TelosWeaver 이름으로 Commit하고 사용자 Hook·서명 설정을 쓰지 않습니다. Diff는 고정한 HEAD와 기준 Commit 사이만 만들고, 고정하지 않은 변경이 있으면 거부합니다. Patch는 `Diff` Artifact(출력 이름 `workspace-diff`, 출처는 대상 Revision)로 저장합니다. 반영은 승인한 Revision이 Worktree HEAD의 전체 Hash와 같고 Worktree가 깨끗할 때만 하며, `workspace-source` Writer를 잡아 원본을 읽는 Run이 있으면 미룹니다. 대상 Branch가 원본 작업 트리에 꺼내져 있으면 추적 파일 변경이 없을 때만 `--no-ff` Merge를 하고 충돌이면 되돌립니다. 꺼내지 않은 Branch는 작업 트리 없이 Merge Tree를 만들어 Ref를 비교 후 교체합니다. Merge Commit 본문에는 Workspace·승인·Revision을 남깁니다. 정리는 잠금이 남았거나 고정하지 않은 변경이 있으면 `Retained`로 두고, 반영하지 않은 고정 Commit이 있는 Branch는 남겨 다음 준비 때 다시 꺼냅니다. 기한이 지난 잠금도 대조(§14.3) 전에는 넘겨받지 않습니다.
 
-**출력 등록과 입력 연결(PH1-ARTIFACT):** Worker가 보고한 출력(`ReportedOutput`)은 Task 계약에 있는 이름만 받습니다. 보고 전체를 먼저 검사하고 하나라도 맞지 않으면 아무것도 등록하지 않습니다. 파일 출력은 Workspace 상대 경로만 받습니다. 절대 경로·드라이브·`..`·Symlink로 Workspace 밖을 가리키거나 주입 경로(`.agents/`, 대소문자 무시) 안에 있으면 거부하고, 계약에 `relativePath`가 있으면 같은 경로여야 합니다. `structured` 종류나 `application/json` 출력은 JSON으로 읽혀야 합니다. 계약에 Content Type이 없으면 종류별 기본값을 쓰고, 파일 출력의 출처(`sourceRevision`)는 고정 Commit이 없으면 Workspace 상대 경로입니다. 출력 계약 검사는 필수 출력 누락·개수·종류·Content Type·계약에 없는 이름을 각각 알립니다. 입력 연결 `task-output`은 Producer Revision의 결과로 채택된(`task-result` 참조) Version 중 Output 이름이 같은 것을 고릅니다. 판정은 다음과 같습니다. 채택된 결과가 없으면 실행을 막는 `missing`입니다. 같은 Revision의 서로 다른 Run에서 채택됐으면 막는 `conflict`입니다. Producer가 더 새 Revision이면 막지 않는 `stale`입니다. 같은 이름의 연결이 여럿이면 막는 `conflict`입니다.
+**원본 반영 연결(v1.5.32, OD-48):** 쓰기 `git-worktree` Task가 `Completed`이고 변경 파일이 있으며 준비할 때 원본이 Branch에 있었으면, Core가 Plan이 `Active`인 동안 행위 `git-merge`의 `kind: action` 승인을 엽니다. 대상은 `workspace-diff` Artifact이고 인자 Digest는 Workspace ID·원본 Branch·승인할 Revision을 묶습니다. Run이 끝난 뒤의 요청이므로 승인 기록에 Run을 넣지 않으며, Core가 다시 시작해도 철회하지 않습니다.
+
+- **판단 주체:** 기본은 사용자입니다. `masterApprovableActions`에 `git-merge`가 있으면 마스터가 `answer_action`으로 답하고, `requestId`에는 상태의 `pendingApprovals`에 있는 승인 ID를 씁니다. 결정 kind는 늘리지 않습니다.
+- **허용:** 승인을 소비하고 로컬 원본 Branch에 `--no-ff` Merge Commit을 만든 뒤 Worktree와 작업 Branch를 정리합니다. 원격에는 push하지 않습니다. Worktree는 원본의 현재 HEAD에서 만들므로 다음 Task는 반영된 파일에서 시작합니다.
+- **거부:** 그 Plan에서는 다시 묻지 않습니다. 결과는 `telos/ws-<Task ID>` Branch에 남아 사용자가 직접 합칠 수 있습니다.
+- **충돌:** 원본을 바꾸지 않고 충돌한 파일 이름을 마스터에게 알립니다. 마스터는 현재 파일에서 다시 하는 새 Task를 만들 수 있습니다.
+- **사용자가 풀 수 있는 실패:** 원본에 커밋하지 않은 변경이 있거나, 원본을 다른 Run이 쓰고 있거나, 요청 뒤 정책이 바뀌었거나, Core가 반영 도중 멈췄으면 이유를 붙인 새 승인을 엽니다. 이 승인은 사용자만 답합니다.
+- **재시작:** 이미 허용했지만 끝내지 못한 승인은 Core 시작 때 마무리합니다. Plan이 닫혔어도 이미 결정한 승인은 처리합니다.
+- **기록:** 승인마다 요청과 결과를 멱등 범위 `source-merge-offer`·`source-merge-outcome`에 한 번씩 남기고, Journal에 `source-merge-requested`·`source-merge-finished`를 기록합니다. 마스터 상태의 Task에는 `sourceMerge`가 들어가며, 반영한 Task의 `resultBranch`는 뺍니다.
+- **요청하지 않는 경우:** 원본이 Detached HEAD이거나 변경 파일이 없을 때입니다.
+
+Core가 직접 부르는 `git`은 Windows에서 `CREATE_NO_WINDOW`로 실행합니다. 확장이 띄운 Core에는 콘솔이 없어, 이 옵션이 없으면 호출마다 새 창이 열립니다.
+
+**출력 등록과 입력 연결(PH1-ARTIFACT):** Worker가 보고한 출력(`ReportedOutput`)은 Task 계약에 있는 이름만 받습니다. 보고 전체를 먼저 검사하고 하나라도 맞지 않으면 아무것도 등록하지 않습니다. 파일 출력은 Workspace 상대 경로만 받습니다. 절대 경로·드라이브·`..`·Symlink로 Workspace 밖을 가리키거나 주입 경로(`.agents/`, 대소문자 무시) 안에 있으면 거부하고, 계약에 `relativePath`가 있으면 같은 경로여야 합니다. `structured` 종류나 `application/json` 출력은 JSON으로 읽혀야 합니다. 계약에 Content Type이 없으면 종류별 기본값을 쓰고, 파일 출력의 출처(`sourceRevision`)는 고정 Commit이 없으면 Workspace 상대 경로입니다. 출력 계약 검사는 필수 출력 누락·개수·종류·Content Type·계약에 없는 이름을 각각 알립니다. 입력 연결 `task-output`은 Producer Revision의 결과로 채택된(`task-result` 참조) Version 중 Output 이름이 같은 것을 고릅니다. 판정은 다음과 같습니다. 채택된 결과가 없으면 실행을 막는 `missing`입니다. 같은 Revision의 서로 다른 Run에서 채택됐으면 막는 `conflict`입니다. Producer가 더 새 Revision이면 막지 않는 `stale`입니다. 같은 이름의 연결이 여럿이면 막는 `conflict`입니다. 본문 출력의 Content Type은 보고할 때도 계약과 대조합니다(v1.5.32).
 
 ## 11. Validation·승인·재작업
 
@@ -1230,7 +1245,9 @@ Extension은 TypeScript로 구현하며 Rust Core의 코드를 직접 포함하�
 
 **Local API 1.0 구현(PH1-HOST H2 일부, REQ1-007):** Phase 1 Daemon의 프로토콜 버전은 `1.0`(`PHASE1_API_PROTOCOL_VERSION`)이며 다른 버전의 요청은 거부합니다. Phase 0 구성(`--policy`)은 `0.2`를 그대로 씁니다. Task MCP 범위 연결은 `tasks.tool`만, Client 범위 연결은 `tasks.tool`을 뺀 메서드만 부를 수 있고 어기면 `forbidden`입니다. 변경 요청의 멱등 범위는 `(메서드, 멱등 키)`입니다. `plans.create`의 Plan ID는 멱등 키에서 정해지고, Plan을 만든 뒤 첫 마스터 Turn을 시작합니다. `plans.message`는 Plan마다 한 번에 하나씩 마스터 Turn으로 처리하고 Turn이 끝나거나 실패하면 Journal에 제어 항목을 남깁니다. `plans.inspect`의 `cursor`는 상태를 읽기 전의 마지막 Journal 순번입니다. 취소 메서드는 사용자 주체로 Scheduler에 넘깁니다. `journal.subscribe`와 `runs.subscribe`는 저장된 항목을 커서 뒤부터 보낸 다음 새 항목을 이어 보내고, 보낼 큐가 차면 5초까지 기다린 뒤에도 못 보내면 느린 구독자로 닫습니다. `interventions.*`·`rn.*`은 해당 모듈을 연결할 때까지 빈 목록·`available: false`·`unsupported_method`로 답합니다. `plans.create`는 마스터와 Worker 틀이 지금 권한 안인지 먼저 확인합니다. 아니면 Plan을 만들지 않고 `forbidden`과 `details`(`kind: "permission"`, `role`, `setting`, `value`)를 돌려주며, 확장은 정해진 항목만 확인해 안내 문장을 만듭니다. `plans.inspect`의 `pendingInterventions`에는 답하지 않은 질문도 들어갑니다(v1.5.31).
 
-**개입 구현(PH1-HOST H2 일부):** `interventions.list`는 Plan의 열린 질문(`question`), `Pending` 승인 기록(`approval`, `approvalId` 포함), 답을 기다리는 Provider 승인 요청(`approval`, ID `provider:<요청 ID>`)을 보여 주고, 없는 Plan은 `not_found`입니다. `interventions.answer`는 질문에 보기 안의 `choice` 또는 비어 있지 않은 `text`를, 승인에는 `approval` 답만 받습니다. 승인 기록은 사용자 결정으로 기록하고, 실행 중인 `human` 검증의 승인이면 검증 판정까지 확정합니다. 질문의 답과 승인 결정은 새 마스터 Turn으로 알립니다. 이미 답한 질문·결정한 승인은 `conflict`, 모르는 ID는 `not_found`입니다.
+**개입 구현(PH1-HOST H2 일부):** `interventions.list`는 Plan의 열린 질문(`question`), `Pending` 승인 기록(`approval`, `approvalId` 포함), 답을 기다리는 Provider 승인 요청(`approval`, ID `provider:<요청 ID>`)을 보여 주고, 없는 Plan은 `not_found`입니다. `interventions.answer`는 질문에 보기 안의 `choice` 또는 비어 있지 않은 `text`를, 승인에는 `approval` 답만 받습니다. 승인 기록은 사용자 결정으로 기록하고, 실행 중인 `human` 검증의 승인이면 검증 판정까지 확정합니다. 질문의 답과 승인 결정은 새 마스터 Turn으로 알립니다. 이미 답한 질문·결정한 승인은 `conflict`, 모르는 ID는 `not_found`입니다. 원본 반영 승인은 변경 요약과 이유를 담고, 승인 대상 Artifact를 `targets`로 줍니다. 확장은 `targets`로 Diff를 먼저 열어 보여 준 뒤 허용·거부를 받습니다(v1.5.32).
+
+**연결 인증 재시도(v1.5.32):** Core는 주소를 먼저 연 뒤 토큰을 교체합니다. 두 번째 Core가 실행 중인 Core의 토큰을 바꾸지 못하게 하는 순서입니다. 따라서 확장은 `core.hello`가 `unauthenticated`로 거부되면 토큰 파일을 다시 읽고, 값이 바뀌었을 때만 한 번 다시 연결합니다.
 
 **Daemon 구성(OD-33):** `telos-weaver serve`는 `--policy`가 없으면 Phase 1 Daemon으로 시작합니다. 상태는 사용자 상태 디렉터리(Windows `LOCALAPPDATA`, Linux `XDG_STATE_HOME`)의 `telos-weaver/<프로젝트 키>`, 사용자 설정은 사용자 설정 디렉터리(Windows `APPDATA`, Linux `XDG_CONFIG_HOME`)의 `telos-weaver/config.toml`입니다. 시작 때 세 Provider CLI를 동시에 탐지하고 시작 대조(§14.3)를 마친 뒤 Local API를 엽니다. Worker 기본 틀은 마스터와 같은 Provider의 첫 설정 모델이고, 프로젝트가 Git 저장소면 Task별 Git Worktree 쓰기, 아니면 Workspace 없는 읽기 전용입니다.
 
@@ -1739,7 +1756,7 @@ INTEGRATION은 H0에서 §18의 각 P0 요구사항·혼합 항목의 P0 부분�
 
 - **CI:** `master` push와 Pull Request 때 Windows·Linux에서 형식 검사, clippy(경고를 오류로 처리), Workspace·RN Fork 시험, 확장 단위 시험을 돌립니다. Cargo의 검사·시험·빌드 명령은 `--locked`를 쓰므로 버전을 바꾸면 루트와 `rn-fork`의 Lockfile을 함께 갱신합니다.
 - **배포:** Core Workspace와 확장은 같은 버전을 쓰고 RN Fork는 원본 버전을 따릅니다. 태그 `vX.Y.Z`를 push하면 버전 일치를 확인하고 Windows·Linux 바이너리, `.vsix`, SHA-256 목록을 Draft Release로 올립니다. 공개는 사용자가 확인한 뒤 합니다. 코드 서명과 Marketplace 게시는 하지 않습니다. 절차는 [RELEASE.md](RELEASE.md)에 있습니다.
-- **실사용 경로(v1.5.31):** Core를 시험 코드에서 조립한 E2E는 통과했지만 실제 `telos-weaver serve`에서는 Worker 위임과 자동 진행이 되지 않던 문제(SB-29~32)를 고쳤습니다. Daemon과 같은 구성으로 Local API를 거치는 시험(`phase1_api`)과 두 OS의 실제 `serve` 실행으로 확인했습니다([증거](phase-1/evidence/PH1-INTEGRATION/H3_SERVE.md)). 원본 Branch 반영은 아직 부르는 경로가 없습니다(SB-33).
+- **실사용 경로(v1.5.31):** Core를 시험 코드에서 조립한 E2E는 통과했지만 실제 `telos-weaver serve`에서는 Worker 위임과 자동 진행이 되지 않던 문제(SB-29~32)를 고쳤습니다. Daemon과 같은 구성으로 Local API를 거치는 시험(`phase1_api`)과 두 OS의 실제 `serve` 실행으로 확인했습니다([증거](phase-1/evidence/PH1-INTEGRATION/H3_SERVE.md)). 승인된 결과의 원본 Branch 반영은 v1.5.32에서 연결했습니다(§10, SB-33).
 
 ## 20. PoC 및 제품 수용 시나리오
 

@@ -21,6 +21,7 @@ use crate::{
         AdapterCatalog, BoardAgyLauncher, BoardClaudeLauncher, BoardCodexLauncher, HostConfig,
         HostDeps, HostExecutor, LaunchBoard, LaunchDefaults,
     },
+    master::SourceMerges,
     mcp::{AgentDirectory, CoreTaskMcp, CoreTaskMcpConfig},
     persistence::{SqliteStore, Store, core_db_path},
     policy::ConfigPolicy,
@@ -72,6 +73,8 @@ pub struct Phase1Core {
     pub task_mcp: Option<Arc<CoreTaskMcp>>,
     /// 승인 요청·결정·소비 (§11.2)
     pub approvals: Arc<StoreApprovalService>,
+    /// 완료된 Task 결과의 원본 Branch 반영 (§10, GIT-05)
+    pub merges: Arc<SourceMerges>,
     /// 검증 Job 실행 (§11.1). `human` 검증은 `approvals`로 사용자 승인을 요청합니다.
     pub validator: Arc<LocalValidator>,
 }
@@ -168,6 +171,11 @@ impl Phase1Core {
             None,
         ));
         host.attach_approvals(approvals.clone());
+        let merges = Arc::new(SourceMerges::new(
+            store.clone() as Arc<dyn Store>,
+            workspace.clone(),
+            approvals.clone() as Arc<dyn ApprovalService>,
+        ));
         let validator = Arc::new(LocalValidator::new(LocalValidatorDeps {
             config: LocalValidatorConfig::new(
                 options.project_root.clone(),
@@ -194,6 +202,7 @@ impl Phase1Core {
             catalog,
             task_mcp,
             approvals,
+            merges,
             validator,
         })
     }
@@ -205,7 +214,7 @@ impl Phase1Core {
             .store
             .plans()
             .map_err(|e| format!("recovery failed: {e:?}"))?;
-        for plan in plans {
+        for plan in &plans {
             let approvals = self
                 .store
                 .plan_approvals(&plan.value.id)
@@ -225,10 +234,16 @@ impl Phase1Core {
                 }
             }
         }
-        self.scheduler
+        let report = self
+            .scheduler
             .recover()
             .await
-            .map_err(|e| format!("recovery failed: {e:?}"))
+            .map_err(|e| format!("recovery failed: {e:?}"))?;
+        // 허용했지만 끝내지 못한 원본 반영을 이어서 처리합니다. 실패해도 시작은 막지 않습니다. 다음 진행 때 다시 봅니다.
+        for plan in &plans {
+            let _ = self.merges.advance(&plan.value.id, false).await;
+        }
+        Ok(report)
     }
 
     pub fn artifact_store(&self) -> Arc<dyn ArtifactStore> {
@@ -244,6 +259,7 @@ impl Phase1Core {
             policy: self.policy.clone(),
             validator: Some(self.validator.clone() as Arc<dyn crate::validation::Validator>),
             artifacts: Some(self.artifacts.clone() as Arc<dyn crate::artifact::ArtifactStore>),
+            merges: Some(self.merges.clone()),
         }
     }
 }

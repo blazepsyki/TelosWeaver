@@ -88,6 +88,24 @@ export function formatControlEntry(planId: string, entry: JournalEntry): string 
   if (event === "user-question-answered") {
     return `[Plan ${planId}] 사용자 질문에 답했습니다.`;
   }
+  const oneLine = (value: unknown) =>
+    typeof value === "string" ? value.replace(/\s+/g, " ").slice(0, 300) : "-";
+  if (event === "source-merge-requested") {
+    return `[Plan ${planId}] ${oneLine(payload.summary)} (${oneLine(payload.reason)})`;
+  }
+  if (event === "source-merge-finished") {
+    const what = `작업 ${oneLine(payload.taskId)}의 결과를 ${oneLine(payload.branch)} Branch에`;
+    switch (payload.status) {
+      case "merged":
+        return `[Plan ${planId}] ${what} 반영했습니다.`;
+      case "denied":
+        return `[Plan ${planId}] ${what} 반영하지 않기로 했습니다.`;
+      case "conflict":
+        return `[Plan ${planId}] ${what} 반영하지 못했습니다. 충돌한 파일: ${oneLine(Array.isArray(payload.files) ? payload.files.join(", ") : undefined)}. 원본은 그대로입니다.`;
+      default:
+        return `[Plan ${planId}] ${what} 반영하지 못했습니다. ${oneLine(payload.reason)}`;
+    }
+  }
   return `[Plan ${planId}] 제어 알림 (${event})`;
 }
 
@@ -430,8 +448,20 @@ export class PlanStore extends EventEmitter {
         // `plans.inspect`의 개수에는 답하지 않은 질문이 들어 있습니다. 다음 조회 전까지 같은 기준으로 맞춥니다.
         snap.pendingInterventions += 1;
         this.emit("question", planId, formatControlEntry(planId, entry));
-      } else if (event === "user-question-answered") {
+      } else if (event === "source-merge-requested") {
+        snap.pendingInterventions += 1;
+        // 마스터가 결정할 수 있는 반영은 사용자에게 따로 묻지 않습니다.
+        if (payload.userOnly !== false) {
+          this.emit("question", planId, formatControlEntry(planId, entry));
+        }
+      } else if (
+        event === "user-question-answered" ||
+        event === "source-merge-finished"
+      ) {
         snap.pendingInterventions = Math.max(0, snap.pendingInterventions - 1);
+        if (payload.status === "merged" || payload.status === "conflict") {
+          this.emit("merge", planId, formatControlEntry(planId, entry));
+        }
       }
       this.emit("control", formatControlEntry(planId, entry));
     } else if (entry.kind === "decision-applied") {

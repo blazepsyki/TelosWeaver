@@ -329,7 +329,7 @@ export function formatTaskDetail(detail: TasksInspectResult): string {
   } else {
     for (const run of detail.runs) {
       lines.push(
-        `- \`${run.runId}\` (rev ${run.taskRevision}, attempt ${run.attempt}): **${run.status}**${run.outcome ? ` / outcome=${run.outcome}` : ""}, provider=${run.provider}, host=${run.hostId}, session=${run.sessionMode}, 시작=${run.createdAt}${run.finishedAt ? `, 종료=${run.finishedAt}` : ""}`,
+        `- \`${run.runId}\` (rev ${run.taskRevision}, attempt ${run.attempt}): **${run.status}**${run.outcome ? ` / outcome=${run.outcome}` : ""}, provider=${run.provider}, host=${run.hostId}, session=${run.sessionMode}, 시작=${run.createdAt}${run.finishedAt ? `, 종료=${run.finishedAt}` : ""}${run.failureReason ? `, 이유=${run.failureReason.replace(/\s+/g, " ")}` : ""}`,
       );
     }
   }

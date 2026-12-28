@@ -248,6 +248,40 @@ test("PlanStore inspects, subscribes from returned cursor, updates Tasks/Runs li
   control(16, { event: "user-question-answered", questionId: "plan-1-q1" });
   await waitFor(() => controls.length === 4);
   assert.equal(store.getPlan("plan-1").pendingInterventions, pending);
+
+  // 원본 반영 승인도 개수에 넣고 알립니다. 마스터가 결정할 수 있는 요청은 사용자에게 묻지 않습니다 (GIT-05).
+  const merges = [];
+  store.on("merge", (_planId, line) => merges.push(line));
+  const requested = {
+    event: "source-merge-requested",
+    approvalId: "approval-1",
+    taskId: "w1",
+    summary: "작업 w1의 결과를 master Branch에 반영할까요?",
+    reason: "바뀐 파일 1개: out.txt",
+  };
+  control(17, { ...requested, userOnly: true });
+  await waitFor(() => controls.length === 5);
+  assert.equal(store.getPlan("plan-1").pendingInterventions, pending + 1);
+  assert.equal(questions.length, 2);
+  assert.match(questions[1][1], /반영할까요\? \(바뀐 파일 1개: out\.txt\)/);
+  const finished = {
+    event: "source-merge-finished",
+    approvalId: "approval-1",
+    taskId: "w1",
+    branch: "master",
+  };
+  control(18, { ...finished, status: "conflict", files: ["out.txt"] });
+  await waitFor(() => controls.length === 6);
+  assert.equal(store.getPlan("plan-1").pendingInterventions, pending);
+  assert.match(merges[0], /충돌한 파일: out\.txt/);
+  control(19, { ...requested, userOnly: false });
+  control(20, { ...finished, status: "merged" });
+  control(21, { ...requested, userOnly: true });
+  control(22, { ...finished, status: "failed", reason: "이유" });
+  await waitFor(() => controls.length === 10);
+  assert.equal(questions.length, 3);
+  assert.equal(merges.length, 2);
+  assert.match(controls[9], /반영하지 못했습니다\. 이유/);
   store.clearLive();
   assert.equal(store.allPlans().length, 0);
   // Persisted IDs survive clearLive() for reload/reconnect (UI-07)

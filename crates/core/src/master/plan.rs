@@ -65,6 +65,8 @@ pub struct PlanDeps {
     pub validator: Option<Arc<dyn Validator>>,
     /// Worker 보고(`task-report`)를 읽어 마스터 입력에 넣습니다. 없으면 보고를 넣지 않습니다.
     pub artifacts: Option<Arc<dyn ArtifactStore>>,
+    /// 완료된 Task 결과의 원본 Branch 반영(§10). 없으면 결과는 Task Branch에만 남습니다.
+    pub merges: Option<Arc<super::SourceMerges>>,
 }
 
 /// 마스터 입력에 넣는 Worker 보고의 크기 상한입니다(§4.1, E2E-02).
@@ -87,6 +89,7 @@ pub struct PlanController {
     policy: Arc<ConfigPolicy>,
     validator: Option<Arc<dyn Validator>>,
     artifacts: Option<Arc<dyn ArtifactStore>>,
+    pub(super) merges: Option<Arc<super::SourceMerges>>,
     settings: PlanSettings,
 }
 
@@ -211,6 +214,7 @@ impl PlanController {
             policy: deps.policy,
             validator: deps.validator,
             artifacts: deps.artifacts,
+            merges: deps.merges,
             settings,
         }
     }
@@ -279,7 +283,13 @@ impl PlanController {
                 .task_runs(&t.spec.id)
                 .map_err(store_error)?
                 .pop()
-                .map(|r| json!({"runId": r.run_id, "runStatus": r.status}));
+                .map(|r| {
+                    let mut run = json!({"runId": r.run_id, "runStatus": r.status});
+                    if let Some(reason) = r.failure_reason {
+                        run["failureReason"] = json!(reason);
+                    }
+                    run
+                });
             let versions: Vec<_> = self
                 .store
                 .task_artifacts(&t.spec.id)
@@ -299,14 +309,23 @@ impl PlanController {
                 "run": run,
                 "outputs": outputs,
             });
-            // 쓰기 결과는 원본이 아니라 이 Branch에 고정됩니다 (§10). 사용자에게 결과 위치를 알릴 때 씁니다.
-            if let Some(branch) = self
-                .store
-                .task_workspaces(&t.spec.id)
-                .map_err(store_error)?
-                .into_iter()
-                .rev()
-                .find_map(|w| w.branch)
+            let merge = match &self.merges {
+                Some(merges) => merges.state(&self.plan_id, &t.spec.id)?,
+                None => None,
+            };
+            let merged = merge.as_ref().is_some_and(|m| m["status"] == "merged");
+            if let Some(merge) = merge {
+                entry["sourceMerge"] = merge;
+            }
+            // 쓰기 결과는 반영하기 전까지 이 Branch에만 있습니다 (§10). 사용자에게 결과 위치를 알릴 때 씁니다.
+            if !merged
+                && let Some(branch) = self
+                    .store
+                    .task_workspaces(&t.spec.id)
+                    .map_err(store_error)?
+                    .into_iter()
+                    .rev()
+                    .find_map(|w| w.branch)
             {
                 entry["resultBranch"] = json!(branch);
             }
@@ -316,7 +335,7 @@ impl PlanController {
             tasks.push(entry);
         }
         // 마스터가 답할 Provider 승인 요청과 사용자가 아직 답하지 않은 질문입니다 (§4.3, §17).
-        let approvals: Vec<Value> = self
+        let mut approvals: Vec<Value> = self
             .host
             .pending_approvals()
             .into_iter()
@@ -331,6 +350,18 @@ impl PlanController {
                 })
             })
             .collect();
+        // 정책이 마스터에게 맡긴 원본 반영입니다. 사용자 전용이면 Task의 `sourceMerge`로만 보입니다.
+        for (approval, offer) in self.pending_merges()? {
+            if !approval.user_only {
+                approvals.push(json!({
+                    "requestId": approval.approval_id,
+                    "taskId": offer.task_id,
+                    "action": super::MERGE_ACTION,
+                    "target": offer.branch,
+                    "summary": offer.reason(),
+                }));
+            }
+        }
         let questions: Vec<Value> =
             super::questions::open_questions(self.store.as_ref(), &self.plan_id)
                 .map_err(|e| PlanError::Store(format!("{e:?}")))?
@@ -344,6 +375,16 @@ impl PlanController {
             "pendingApprovals": approvals,
             "openQuestions": questions,
         }))
+    }
+
+    /// 아직 답하지 않은 원본 반영 승인입니다.
+    pub(super) fn pending_merges(
+        &self,
+    ) -> Result<Vec<(telos_schema::ApprovalDecision, super::MergeOffer)>, PlanError> {
+        match &self.merges {
+            Some(merges) => merges.pending(&self.plan_id),
+            None => Ok(Vec::new()),
+        }
     }
 
     /// 이 Revision의 마지막 `task-report`에서 요약과 미해결 항목을 꺼냅니다(§4.1, E2E-02). 길이를 자르고,
@@ -775,12 +816,54 @@ impl PlanController {
         }
     }
 
+    /// 이 Plan의 원본 반영 승인이면 결정을 저장합니다. 사용자 전용이면 거부합니다. 반영은 Turn이 끝난 뒤 합니다.
+    async fn answer_merge(
+        &self,
+        p: &telos_schema::AnswerActionPayload,
+        master_run_id: &str,
+    ) -> Result<Option<Vec<DecisionEffect>>, DecisionRejection> {
+        let refuse = |code, message| DecisionRejection {
+            code,
+            message,
+            field: Some("/requestId".into()),
+        };
+        let known = self
+            .pending_merges()
+            .map_err(|e| refuse(RejectionCode::PolicyUnavailable, format!("{e:?}")))?
+            .iter()
+            .any(|(approval, _)| approval.approval_id == p.request_id);
+        let (true, Some(merges)) = (known, &self.merges) else {
+            return Ok(None);
+        };
+        merges
+            .decide(
+                &p.request_id,
+                telos_schema::ApprovalActor::Master {
+                    master_run_id: master_run_id.to_owned(),
+                },
+                p.answer,
+            )
+            .await
+            .map_err(|e| match e {
+                crate::validation::ValidationError::Forbidden { reason } => {
+                    refuse(RejectionCode::UserDecisionRequired, reason)
+                }
+                other => refuse(RejectionCode::PolicyUnavailable, format!("{other:?}")),
+            })?;
+        Ok(Some(vec![DecisionEffect::ActionAnswered {
+            request_id: p.request_id.clone(),
+        }]))
+    }
+
     /// 마스터가 Provider 승인 요청에 답합니다. 행위가 정책의 `masterApprovableActions`에 없으면 사용자 결정이 필요합니다.
     async fn answer_action(
         &self,
         p: telos_schema::AnswerActionPayload,
         master_run_id: &str,
     ) -> Result<Vec<DecisionEffect>, DecisionRejection> {
+        if let Some(effects) = self.answer_merge(&p, master_run_id).await? {
+            return Ok(effects);
+        }
         let pending = self
             .host
             .pending_approvals()

@@ -247,6 +247,16 @@ async fn merge_into_the_checked_out_branch() {
     assert!(message.contains(&format!("Telos-Revision: {approved}")));
     assert!(env.project.join("feature.txt").is_file());
     assert!(env.project.join("mine.txt").is_file());
+
+    // 이미 들어 있는 Revision은 다시 합치지 않습니다.
+    assert!(env.manager.contains("master", &approved).await.unwrap());
+    let again = env
+        .manager
+        .merge(approve("ws-t1", &approved, "master"))
+        .await
+        .unwrap();
+    assert_eq!(again.merge_commit, result.merge_commit);
+    assert_eq!(head(&env.project), result.merge_commit);
 }
 
 // 꺼내지 않은 Branch는 작업 트리 없이 반영하고, 충돌은 거부하며 원본을 바꾸지 않습니다.
@@ -268,7 +278,7 @@ async fn merge_into_other_branches_and_conflicts() {
 
     assert!(matches!(
         env.manager.merge(approve("ws-t1", &approved, "side")).await,
-        Err(WorkspaceError::MergeRejected { .. })
+        Err(WorkspaceError::MergeConflict { files }) if files == ["src/lib.txt"]
     ));
     assert_eq!(git(&env.project, &["rev-parse", "side"]), side);
 
@@ -310,7 +320,7 @@ async fn merge_into_other_branches_and_conflicts() {
         env.manager
             .merge(approve("ws-t1", &approved, "master"))
             .await,
-        Err(WorkspaceError::MergeRejected { .. })
+        Err(WorkspaceError::MergeConflict { files }) if files == ["src/lib.txt"]
     ));
     assert_eq!(head(&env.project), master);
     assert_eq!(git(&env.project, &["status", "--porcelain"]), "");

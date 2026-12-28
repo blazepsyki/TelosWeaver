@@ -577,6 +577,9 @@ pub struct Intervention {
     pub summary: String,
     pub reason: String,
     pub options: Vec<String>,
+    /// 승인 대상 Artifact. 결정하기 전에 열어 볼 내용입니다(원본 반영은 변경 Diff).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub targets: Vec<crate::ArtifactVersionRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub approval_id: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]

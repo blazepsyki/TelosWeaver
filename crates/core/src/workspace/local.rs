@@ -13,7 +13,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use telos_schema::{
-    ArtifactKind, DiffSummary, GitBaseline, LockMode, LockResource, ResourceLock,
+    ArtifactKind, DiffSummary, FileChange, GitBaseline, LockMode, LockResource, ResourceLock,
     SourceMergeRequest, SourceMergeResult, TaskRecord, WorkspaceMode, WorkspaceRecord,
     WorkspaceState,
 };
@@ -81,6 +81,31 @@ impl LocalWorkspaceManager {
                 git,
             }),
         }
+    }
+
+    /// `revision`이 이미 원본 Branch에 들어 있는지입니다.
+    pub async fn contains(&self, branch: &str, revision: &str) -> Result<bool, WorkspaceError> {
+        let (branch, revision) = (branch.to_string(), revision.to_string());
+        self.blocking(move |inner| {
+            let source = inner.source_root()?;
+            inner.is_ancestor(&source, &revision, &format!("refs/heads/{branch}"))
+        })
+        .await
+    }
+
+    /// 기준 Commit과 `revision` 사이에 바뀐 파일입니다. Diff Artifact는 만들지 않습니다.
+    pub async fn changed_files(
+        &self,
+        workspace_id: &str,
+        revision: &str,
+    ) -> Result<Vec<FileChange>, WorkspaceError> {
+        let (id, revision) = (workspace_id.to_string(), revision.to_string());
+        self.blocking(move |inner| {
+            let (record, root, _) = inner.worktree(&id)?;
+            let base = base_commit(&record)?;
+            inner.changed_files(&root, &base, &revision)
+        })
+        .await
     }
 
     async fn blocking<T, F>(&self, work: F) -> Result<T, WorkspaceError>
@@ -280,10 +305,7 @@ impl Inner {
                 ),
             });
         }
-        let workspace_id = request
-            .workspace_id
-            .clone()
-            .unwrap_or_else(|| format!("ws-{}", task.spec.id));
+        let workspace_id = super::workspace_id_of(&task.spec);
         let task_id = task.spec.id.as_str();
         let existing = self.store.workspace(&workspace_id).map_err(store_error)?;
 
@@ -549,22 +571,10 @@ impl Inner {
                 reason: "worktree has changes that are not frozen; freeze first".into(),
             });
         }
-        let base = record
-            .baseline
-            .as_ref()
-            .map(|b| b.base_commit.clone())
-            .ok_or_else(|| WorkspaceError::Git {
-                message: "worktree has no recorded baseline".into(),
-            })?;
+        let base = base_commit(&record)?;
         let target = self.git.text(&root, &["rev-parse", "HEAD"])?;
         let spec = git::pathspec();
-        let mut names: Vec<String> = ["diff", "--name-status", "-z", "-M", &base, &target, "--"]
-            .iter()
-            .map(|s| s.to_string())
-            .collect();
-        names.extend(spec.iter().cloned());
-        let names: Vec<&str> = names.iter().map(String::as_str).collect();
-        let files = git::parse_name_status(&self.git.bytes(&root, &names)?);
+        let files = self.changed_files(&root, &base, &target)?;
         let mut full: Vec<String> = ["diff", "--binary", "-M", &base, &target, "--"]
             .iter()
             .map(|s| s.to_string())
@@ -605,6 +615,36 @@ impl Inner {
                 version_id: version.version_id,
             },
         })
+    }
+
+    fn changed_files(
+        &self,
+        root: &Path,
+        base: &str,
+        target: &str,
+    ) -> Result<Vec<FileChange>, WorkspaceError> {
+        let mut names: Vec<String> = ["diff", "--name-status", "-z", "-M", base, target, "--"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        names.extend(git::pathspec());
+        let names: Vec<&str> = names.iter().map(String::as_str).collect();
+        Ok(git::parse_name_status(&self.git.bytes(root, &names)?))
+    }
+
+    fn is_ancestor(
+        &self,
+        source: &Path,
+        revision: &str,
+        target: &str,
+    ) -> Result<bool, WorkspaceError> {
+        let args = ["merge-base", "--is-ancestor", revision, target];
+        let out = self.git.output(source, &args)?;
+        match out.status.code() {
+            Some(0) => Ok(true),
+            Some(1) => Ok(false),
+            _ => Err(git::failure(&args, &out)),
+        }
     }
 
     /// 주입 경로를 뺀 현재 내용을 Commit으로 고정합니다. 바뀐 것이 없으면 지금 HEAD입니다.
@@ -705,6 +745,14 @@ impl Inner {
             .map_err(|_| WorkspaceError::MergeRejected {
                 reason: format!("source branch {target} does not exist"),
             })?;
+        // 이미 들어 있으면(사용자가 직접 합쳤거나 기록 전에 Core가 멈춤) 아무것도 바꾸지 않습니다.
+        if self.is_ancestor(source, approved, &tip)? {
+            return Ok(SourceMergeResult {
+                merge_commit: tip,
+                source_branch: target.clone(),
+                merged_revision: approved.to_string(),
+            });
+        }
         let message = format!(
             "TelosWeaver: merge {task_branch} into {target}\n\nTelos-Workspace: {}\nTelos-Approval: {}\nTelos-Revision: {approved}",
             request.workspace_id, request.approval_id
@@ -732,7 +780,15 @@ impl Inner {
                 ],
             )?;
             if !out.status.success() {
+                let files = self
+                    .git
+                    .bytes(&checkout, &["diff", "--name-only", "-z", "--diff-filter=U"])
+                    .map(|raw| git::parse_names(&raw))
+                    .unwrap_or_default();
                 let _ = self.git.output(&checkout, &["merge", "--abort"]);
+                if !files.is_empty() {
+                    return Err(WorkspaceError::MergeConflict { files });
+                }
                 return Err(WorkspaceError::MergeRejected {
                     reason: format!(
                         "merge into {target} failed: {}",
@@ -743,20 +799,34 @@ impl Inner {
             self.git.text(&checkout, &["rev-parse", "HEAD"])?
         } else {
             // 꺼내지 않은 Branch: 작업 트리 없이 Merge Commit을 만들고 Ref를 비교 후 교체합니다.
-            let out = self
-                .git
-                .output(source, &["merge-tree", "--write-tree", &tip, approved])?;
-            if !out.status.success() {
-                return Err(WorkspaceError::MergeRejected {
-                    reason: format!("merge into {target} has conflicts"),
-                });
+            let out = self.git.output(
+                source,
+                &[
+                    "merge-tree",
+                    "--write-tree",
+                    "--name-only",
+                    "-z",
+                    &tip,
+                    approved,
+                ],
+            )?;
+            // 출력은 Tree ID, 충돌한 파일들, 빈 항목, 안내 순서입니다. 충돌이면 종료 코드 1입니다.
+            let end = out
+                .stdout
+                .windows(2)
+                .position(|pair| pair == [0, 0])
+                .unwrap_or(out.stdout.len());
+            let mut parts = git::parse_names(&out.stdout[..end]).into_iter();
+            let tree = parts.next().unwrap_or_default();
+            match out.status.code() {
+                Some(0) => {}
+                Some(1) => {
+                    return Err(WorkspaceError::MergeConflict {
+                        files: parts.collect(),
+                    });
+                }
+                _ => return Err(git::failure(&["merge-tree"], &out)),
             }
-            let tree = String::from_utf8_lossy(&out.stdout)
-                .lines()
-                .next()
-                .unwrap_or_default()
-                .trim()
-                .to_string();
             let commit = self.git.text_as_core(
                 source,
                 &[
@@ -872,6 +942,16 @@ impl Inner {
         self.save(cleaned, vec![])?;
         Ok(())
     }
+}
+
+fn base_commit(record: &WorkspaceRecord) -> Result<String, WorkspaceError> {
+    record
+        .baseline
+        .as_ref()
+        .map(|b| b.base_commit.clone())
+        .ok_or_else(|| WorkspaceError::Git {
+            message: "worktree has no recorded baseline".into(),
+        })
 }
 
 /// 실제 경로로 정규화합니다. Windows의 `\\?\` 접두사는 다른 도구가 Workspace 밖으로 오해하므로 뗍니다 (§7.5).

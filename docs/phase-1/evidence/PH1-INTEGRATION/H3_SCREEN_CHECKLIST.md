@@ -6,7 +6,7 @@
 - 환경 표기: **W**는 Windows 로컬(Psyki-HOME), **R**은 VS Code Remote SSH로 연 Psyki-NAS입니다. 행마다 필요한 환경을 적었습니다.
 - 소요: W 전체 약 30분, R은 W에서 확인한 순서를 짧게 다시 밟습니다(약 15분). 모델은 `haiku`라 사용량이 적습니다.
 
-> **2026-12-28: 시작할 수 있습니다.** Plan이 Worker까지 진행되지 않던 문제(SB-29~32)를 고쳤습니다. 그 수정이 들어간 `master`로 Core와 확장을 다시 빌드하고, §0.2의 Host 설정에 `[permissions]`를 추가한 뒤 시작해 주십시오. Draft Release `0.1.0`은 쓰지 마십시오.
+> **2026-12-28: 시작할 수 있습니다.** Plan이 Worker까지 진행되지 않던 문제(SB-29~32)를 고쳤고, 결과를 원본에 합치는 단계(SB-33)도 넣었습니다. 최신 `master`로 Core와 확장을 다시 빌드하고 §0.2의 Host 설정을 확인한 뒤 시작해 주십시오. Draft Release `0.1.0`은 쓰지 마십시오.
 
 ## 0. 준비
 
@@ -43,7 +43,7 @@ models = ["haiku"]
 
 Host 설정은 이미 들어 있습니다. W `%APPDATA%\telos-weaver\config.toml`에는 `rnExecutable`(OD-43), R `~/.config/telos-weaver/config.toml`에는 `rnExecutable`과 `[providers.agy] vscodeListing = "hidden"`(OD-42)이 있습니다.
 
-두 Host 설정 파일의 끝에 아래 권한을 추가합니다. `hostIds`는 W `windows-local`, R `psyki-nas`입니다(확장의 `telosWeaver.hostId`와 같은 값). 권한은 프로젝트 설정이 아니라 Host 설정에 있어야 합니다.
+Host 설정에는 아래 권한도 필요합니다. W에는 2026-12-28에 넣었습니다. R에는 아직 없으므로 파일 끝에 추가합니다. `hostIds`는 W `windows-local`, R `psyki-nas`입니다(확장의 `telosWeaver.hostId`와 같은 값). 권한은 프로젝트 설정이 아니라 Host 설정에 있어야 합니다.
 
 ```toml
 [permissions]
@@ -61,7 +61,7 @@ masterApprovableActions = []
 1. **TelosWeaver: Core 시작 / 연결**
 2. **TelosWeaver: 새 Plan 만들기**, 목표: `calc.py의 add 함수 버그를 고쳐 주세요. 고치기 전에 반환값을 정수로 할지 실수로 할지 저에게 한 번 물어봐 주세요.`
    - 마지막 문장은 질문(UI-03)이 생기게 하려는 것입니다. 마스터가 묻지 않으면 3번 단계에서 **TelosWeaver: Plan에 메시지 보내기**로 "진행 전에 정수/실수를 저에게 물어보세요"를 보냅니다.
-3. 진행하면서 아래 표를 확인합니다. 답한 뒤에는 따로 메시지를 보내지 않아도 이어서 진행하고, 작업이 모두 끝나면 마지막 질문에 "계획 완료" 선택지가 나옵니다. UI-03의 취소를 먼저 해 보려면 그 질문은 남겨 둡니다.
+3. 진행하면서 아래 표를 확인합니다. 답한 뒤에는 따로 메시지를 보내지 않아도 이어서 진행합니다. Worker Task가 끝나면 변경을 원본에 합칠지 묻는 알림이 나옵니다. **변경 내용 보기**로 Diff를 연 뒤 **허용**을 고르면 이어서 진행하고, 답하지 않으면 기다립니다. 작업이 모두 끝나면 마지막 질문에 "계획 완료" 선택지가 나옵니다. UI-03의 취소를 먼저 해 보려면 그 질문은 남겨 둡니다.
 
 ## 1. W 확인 (Windows)
 
@@ -69,7 +69,7 @@ masterApprovableActions = []
 |---|---|---|---|
 | UI-01 | Explorer의 **TelosWeaver** 트리를 펼칩니다 | `Health`에 Core 버전·Project·Host(`windows-local` 등)·Scope `client`·`persistence`·`scheduler`·`task-mcp`·`provider:claude/codex/agy`·`rn`이 보이고, `Plans` 아래 Plan → Task가 보입니다. Task에 역할(master/worker)·상태·`claude/haiku`·Host가 표시됩니다 | |
 | UI-02 | Task의 Run 노드에서 **TelosWeaver: Run 출력 구독**, 그다음 **TelosWeaver: 출력 보기** | 출력 창에 그 Run의 텍스트, 도구 호출(예: `Edit`, `mcp__telos__report_task_result`), 오류가 있으면 오류가 순서대로 나옵니다. 마스터 Turn 끝(`master-turn-finished`)도 한국어로 나옵니다 | |
-| UI-03 | 질문이 생기면 **TelosWeaver: 사용자 개입 목록 보기** → **사용자 개입 응답**으로 "정수"라고 답합니다. 끝난 뒤 다른 Task 하나에서 **TelosWeaver: Task 취소**도 해 봅니다(진행 중인 Task가 없으면 새 Plan으로) | 목록에 `[질문] …`이 보이고, 답한 뒤 목록에서 사라지며 Plan이 계속 진행합니다. 취소한 Task는 `cancelled` 또는 `cancelling`→`cancelled`로 바뀝니다. 승인 요청(`[승인] …`)이 나오면 허용/거부 선택지가 보여야 합니다 | |
+| UI-03 | 질문이 생기면 **TelosWeaver: 사용자 개입 목록 보기** → **사용자 개입 응답**으로 "정수"라고 답합니다. 끝난 뒤 다른 Task 하나에서 **TelosWeaver: Task 취소**도 해 봅니다(진행 중인 Task가 없으면 새 Plan으로) | 목록에 `[질문] …`이 보이고, 답한 뒤 목록에서 사라지며 Plan이 계속 진행합니다. 취소한 Task는 `cancelled` 또는 `cancelling`→`cancelled`로 바뀝니다. Worker Task가 끝나면 합치기 승인(`[승인] …`)이 나오고 Diff를 본 뒤 허용/거부를 고를 수 있습니다. 허용하면 시험 폴더의 `git log`에 Merge Commit이 생기고 `calc.py`가 고쳐져 있습니다. 진행하는 동안 콘솔 창이 깜빡이지 않아야 합니다 | |
 | UI-04 · GIT-04 | Worker Task가 끝난 뒤 **TelosWeaver: Artifact / Diff 열기**에서 `workspace-diff`를 고릅니다 | 읽기 전용 편집기가 `diff` 강조로 열리고 `calc.py`의 `- return a - b` / `+ return a + b`가 보입니다. 다른 Artifact(보고 등)는 일반 텍스트로 열립니다 | |
 | UI-06 | 같은 Task에서 **TelosWeaver: Task 상세 보기** | 읽기 전용 Markdown 문서에 기본 정보, 계약(목표·입출력·Workspace), 산출물 Version, Run 목록, Context Snapshot, 검증 기록이 보입니다 | |
 | DELEG-03 | Worker가 진행 중일 때 트리의 Task 상태와 상세 문서의 상태를 비교하고, 그 Task를 취소합니다 | 트리·상세 문서·출력 창의 상태가 같고, 취소 뒤 세 곳 모두 취소 상태로 바뀝니다(새로 고침 없이 또는 **상태 새로 고침** 한 번으로) | |

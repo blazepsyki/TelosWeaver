@@ -396,6 +396,56 @@ async fn connection_scopes_separate_clients_from_task_credentials() {
     let _ = credential;
 }
 
+/// Workspace ID를 정하지 않은 Task(`serve`의 기본)도 파일 출력을 보고하고, 형식이 다르면 같은 실행 안에서 고칩니다.
+#[tokio::test]
+async fn a_worker_reports_files_from_its_default_workspace_and_can_fix_a_refused_report() {
+    let a = api("api-report-file").await;
+    let mut task = spec("w1", "wait", WorkspaceMode::Directory, None);
+    task.outputs = plan_settings().worker_template.outputs;
+    let mut file = task.outputs[0].clone();
+    file.id = "out-note".into();
+    file.name = "note".into();
+    file.kind = ArtifactKind::File;
+    file.content_type = None;
+    task.outputs.push(file);
+    let run_id = start(&a.core, task).await;
+    let root = a.core.store.workspace("ws-w1").unwrap().unwrap().root_path;
+    std::fs::write(std::path::Path::new(&root.unwrap()).join("note.txt"), "hi").unwrap();
+    let credential = read_credential(&a.dir.root.join("state").join("task-mcp"), &run_id);
+    let mut worker = Client::connect(&credential.endpoint).await;
+    worker.hello(&credential.token).await;
+    let input = |key: &str, content_type: &str| {
+        tool(
+            "report_task_result",
+            json!({
+                "idempotencyKey": key,
+                "summary": "done",
+                "outputs": [
+                    {"source": "inline", "outputName": "answer", "contentType": content_type, "text": "ok"},
+                    {"source": "workspace-file", "outputName": "note", "relativePath": "note.txt"}
+                ],
+                "unresolved": []
+            }),
+        )
+    };
+    let refused = worker
+        .call("tasks.tool", input("r1", "text/markdown"))
+        .await;
+    assert_eq!(refused["error"]["code"], "invalid_request", "{refused}");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("expected: \"text/plain\""),
+        "{refused}"
+    );
+    let accepted = worker.call("tasks.tool", input("r2", "text/plain")).await;
+    assert!(accepted["error"].is_null(), "{accepted}");
+    a.fake.release(&run_id);
+    assert_eq!(report(&a.core, &run_id).await, RunStatus::Succeeded);
+    a.server.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn stdio_bridge_lists_tools_and_relays_calls() {
     let a = api("api-stdio").await;
@@ -952,6 +1002,68 @@ async fn question(client: &mut Client, plan_id: &str) -> Value {
     panic!("no question was opened: {state}");
 }
 
+/// 원본 반영 승인에 답합니다.
+async fn answer_merge(client: &mut Client, key: &str, asked: &Value, answer: &str) {
+    let answered = client
+        .call(
+            "interventions.answer",
+            json!({"idempotencyKey": key, "interventionId": asked["interventionId"],
+                   "answer": {"kind": "approval", "answer": answer}}),
+        )
+        .await;
+    assert_eq!(answered["result"]["accepted"], true, "{answered}");
+}
+
+/// `seen`과 다른 개입이 열릴 때까지 기다립니다.
+async fn next_question(client: &mut Client, plan_id: &str, seen: &Value) -> Value {
+    for _ in 0..200 {
+        let next = question(client, plan_id).await;
+        if next["interventionId"] != seen["interventionId"] {
+            return next;
+        }
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    panic!("no new intervention after {seen}");
+}
+
+fn git(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=user",
+            "-c",
+            "user.email=user@example.invalid",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(out.status.success(), "git {args:?}: {out:?}");
+    String::from_utf8_lossy(&out.stdout).trim().to_owned()
+}
+
+/// 파일 하나를 쓰는 Task를 만들어 실행하고 완료하는 마스터 결정들입니다.
+fn write_task(id: &str, file: &str, text: &str) -> [String; 3] {
+    [
+        format!("copy-task {id} write {file} {text}"),
+        decision(
+            "request_run",
+            json!({"taskId": id, "taskRevision": 1, "session": {"mode": "fresh"}}),
+        ),
+        decision(
+            "propose_completion",
+            json!({"taskId": id, "taskRevision": 1, "runId": "$RUN", "artifacts": [], "summary": "done"}),
+        ),
+    ]
+}
+
+fn ask(text: &str) -> String {
+    decision(
+        "ask_user",
+        json!({"question": text, "reason": "r", "options": [], "relatedTaskIds": []}),
+    )
+}
+
 async fn create_plan(client: &mut Client, key: &str) -> Value {
     client
         .call(
@@ -993,7 +1105,29 @@ async fn one_goal_runs_to_completion_in_a_git_project() {
     ]);
     let created = create_plan(&mut c.client, "auto").await;
     let plan_id = created["result"]["planId"].as_str().unwrap().to_owned();
-    let asked = question(&mut c.client, &plan_id).await;
+    // 완료된 결과를 원본에 반영할지 먼저 묻습니다. 답할 때까지 새 Turn이 없고 원본은 그대로입니다 (GIT-05).
+    let merge = question(&mut c.client, &plan_id).await;
+    assert_eq!(merge["kind"], "approval", "{merge}");
+    assert_eq!(
+        merge["summary"],
+        "작업 w1의 결과를 master Branch에 반영할까요?"
+    );
+    assert_eq!(merge["reason"], "바뀐 파일 1개: out.txt");
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(c.starts(), 8);
+    assert!(!c.project.join("out.txt").exists());
+    assert_eq!(git(&c.project, &["show", "telos/ws-w1:out.txt"]), "hello");
+    // 결정하기 전에 바뀐 내용을 열어 볼 수 있습니다.
+    let diff = c
+        .client
+        .call(
+            "artifacts.read",
+            json!({"artifact": merge["targets"][0], "offset": 0, "limit": 4096}),
+        )
+        .await;
+    assert_eq!(diff["result"]["contentType"], "text/x-diff", "{diff}");
+    answer_merge(&mut c.client, "merge", &merge, "allow").await;
+    let asked = next_question(&mut c.client, &plan_id, &merge).await;
     assert_eq!(asked["summary"], "Finish?", "{asked}");
     assert_eq!(asked["options"], json!(["계획 완료"]));
     let inspect = c
@@ -1005,6 +1139,14 @@ async fn one_goal_runs_to_completion_in_a_git_project() {
         c.core.store.task("w1").unwrap().unwrap().status,
         TaskStatus::Completed
     );
+    // 반영한 뒤 Task Branch는 정리합니다.
+    assert_eq!(
+        std::fs::read_to_string(c.project.join("out.txt"))
+            .unwrap()
+            .trim(),
+        "hello"
+    );
+    assert_eq!(git(&c.project, &["branch", "--list", "telos/*"]), "");
     // Turn 일곱 번과 Worker Run 두 번입니다. 질문이 열린 동안 새 Turn이 없습니다.
     tokio::time::sleep(Duration::from_millis(600)).await;
     assert_eq!(c.starts(), 9);
@@ -1021,16 +1163,17 @@ async fn one_goal_runs_to_completion_in_a_git_project() {
         retry.contains("Core rejected your previous decision"),
         "{retry}"
     );
-    // 결과는 격리된 Worktree의 Branch에 고정되고 원본은 그대로입니다. 마스터에게 그 Branch를 알립니다.
+    // 마스터에게 반영 결과를 알립니다.
     let last = c.fake.plans().last().unwrap().prompt.clone();
-    assert!(last.contains("\"resultBranch\":\"telos/ws-w1\""), "{last}");
-    assert!(!c.project.join("out.txt").exists());
-    let shown = std::process::Command::new("git")
-        .args(["show", "telos/ws-w1:out.txt"])
-        .current_dir(&c.project)
-        .output()
-        .unwrap();
-    assert_eq!(String::from_utf8_lossy(&shown.stdout).trim(), "hello");
+    assert!(
+        last.contains("The result of task w1 was merged into master."),
+        "{last}"
+    );
+    assert!(
+        last.contains(r#""sourceMerge":{"branch":"master","status":"merged"}"#),
+        "{last}"
+    );
+    assert!(!last.contains("\"resultBranch\":\""), "{last}");
 
     let answered = c
         .client
@@ -1164,9 +1307,225 @@ async fn a_worker_over_its_time_limit_does_not_hold_the_plan() {
     let plan_id = created["result"]["planId"].as_str().unwrap().to_owned();
     let asked = question(&mut c.client, &plan_id).await;
     assert_eq!(asked["summary"], "It timed out.");
+    let run = c.core.store.task_runs("w1").unwrap().pop().unwrap();
+    assert_eq!(
+        run.failure_reason.as_deref(),
+        Some("the run exceeded its time limit")
+    );
+    assert!(
+        c.fake
+            .plans()
+            .last()
+            .unwrap()
+            .prompt
+            .contains(r#""failureReason":"the run exceeded its time limit""#)
+    );
     assert_eq!(
         c.core.store.task("w1").unwrap().unwrap().status,
         TaskStatus::Failed
     );
     c.server.shutdown().await.unwrap();
+}
+
+/// 사용자가 풀 수 있는 이유로 반영하지 못하면 이유를 적어 다시 묻고, 반영한 파일은 다음 Task가 봅니다.
+/// 거부하면 원본은 그대로이고 결과는 Task Branch에 남습니다 (GIT-03·05, SB-33).
+#[tokio::test(flavor = "multi_thread")]
+async fn approved_results_reach_the_source_branch_and_the_next_task() {
+    let mut c = serve_git("api-merge", GIT_SETTINGS).await;
+    c.reply(write_task("w1", "first.txt", "one"));
+    c.reply(write_task("w2", "second.txt", "two"));
+    c.reply([ask("What next?")]);
+    let created = create_plan(&mut c.client, "merge").await;
+    let plan_id = created["result"]["planId"].as_str().unwrap().to_owned();
+    let first = question(&mut c.client, &plan_id).await;
+
+    // 커밋하지 않은 사용자 변경이 있으면 반영하지 않습니다.
+    let before = git(&c.project, &["rev-parse", "HEAD"]);
+    let readme = std::fs::read_to_string(c.project.join("README.md")).unwrap();
+    std::fs::write(c.project.join("README.md"), "user edit\n").unwrap();
+    answer_merge(&mut c.client, "dirty", &first, "allow").await;
+    let again = next_question(&mut c.client, &plan_id, &first).await;
+    assert!(
+        again["reason"]
+            .as_str()
+            .unwrap()
+            .starts_with("커밋하지 않은 변경이 있거나"),
+        "{again}"
+    );
+    assert_eq!(git(&c.project, &["rev-parse", "HEAD"]), before);
+    assert_eq!(
+        std::fs::read_to_string(c.project.join("README.md")).unwrap(),
+        "user edit\n"
+    );
+    // 이미 쓴 승인은 다시 쓸 수 없습니다.
+    let reused = c
+        .client
+        .call(
+            "interventions.answer",
+            json!({"idempotencyKey": "reuse", "interventionId": first["interventionId"],
+                   "answer": {"kind": "approval", "answer": "allow"}}),
+        )
+        .await;
+    assert_eq!(reused["error"]["code"], "conflict", "{reused}");
+
+    // 승인을 요청한 뒤 설정이 바뀌면 그 승인으로 반영하지 않습니다 (§11.2).
+    std::fs::write(c.project.join("README.md"), readme).unwrap();
+    support::write(
+        &telos_core::config::user_config_path(&c._dir.root.join("host")),
+        &GIT_SETTINGS.replace("models = [\"light\"]", "models = [\"light\", \"other\"]"),
+    );
+    answer_merge(&mut c.client, "policy", &again, "allow").await;
+    let third = next_question(&mut c.client, &plan_id, &again).await;
+    assert!(
+        third["reason"].as_str().unwrap().contains("설정이 바뀌어"),
+        "{third}"
+    );
+    assert_eq!(git(&c.project, &["rev-parse", "HEAD"]), before);
+
+    answer_merge(&mut c.client, "clean", &third, "allow").await;
+    let second = next_question(&mut c.client, &plan_id, &third).await;
+    assert_eq!(
+        second["summary"],
+        "작업 w2의 결과를 master Branch에 반영할까요?"
+    );
+    assert!(c.project.join("first.txt").is_file());
+    // 두 번째 Task는 첫 번째 결과에서 시작했습니다.
+    assert_eq!(git(&c.project, &["show", "telos/ws-w2:first.txt"]), "one");
+
+    answer_merge(&mut c.client, "deny", &second, "deny").await;
+    let asked = next_question(&mut c.client, &plan_id, &second).await;
+    assert_eq!(asked["summary"], "What next?", "{asked}");
+    assert!(!c.project.join("second.txt").exists());
+    assert_eq!(git(&c.project, &["show", "telos/ws-w2:second.txt"]), "two");
+    let last = c.fake.plans().last().unwrap().prompt.clone();
+    assert!(last.contains("into master was declined"), "{last}");
+    assert!(last.contains("\"resultBranch\":\"telos/ws-w2\""), "{last}");
+    c.server.shutdown().await.unwrap();
+}
+
+/// 정책이 허용하면 마스터가 반영을 결정합니다. 충돌하면 원본을 바꾸지 않고 파일 이름을 마스터에게 알립니다.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_master_may_merge_when_the_policy_allows_it_and_learns_about_conflicts() {
+    let settings = GIT_SETTINGS.replace(
+        "masterApprovableActions = []",
+        "masterApprovableActions = [\"git-merge\"]",
+    );
+    let mut c = serve_git("api-merge-master", &settings).await;
+    c.reply(write_task("w1", "out.txt", "task"));
+    c.reply([ask("Ready?")]);
+    let created = create_plan(&mut c.client, "delegated").await;
+    let plan_id = created["result"]["planId"].as_str().unwrap().to_owned();
+    // 승인이 먼저 열리고, 마스터 Turn도 이어집니다.
+    let mut listed = Value::Null;
+    for _ in 0..200 {
+        listed = c
+            .client
+            .call("interventions.list", json!({"planId": plan_id}))
+            .await["result"]["interventions"]
+            .clone();
+        if listed.as_array().is_some_and(|items| items.len() == 2) {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(listed[0]["summary"], "Ready?", "{listed}");
+
+    // 그 사이에 사용자가 같은 파일을 커밋했습니다.
+    std::fs::write(c.project.join("out.txt"), "user\n").unwrap();
+    git(&c.project, &["add", "out.txt"]);
+    git(&c.project, &["commit", "-qm", "user change"]);
+    let before = git(&c.project, &["rev-parse", "HEAD"]);
+    let allow = || {
+        decision(
+            "answer_action",
+            json!({"requestId": "$REQUEST", "answer": "allow"}),
+        )
+    };
+    c.reply([allow()]);
+    c.reply(write_task("w2", "other.txt", "fine"));
+    c.reply([allow(), ask("Done?")]);
+    c.client
+        .call(
+            "interventions.answer",
+            json!({"idempotencyKey": "go", "interventionId": listed[0]["interventionId"],
+                   "answer": {"kind": "text", "text": "yes"}}),
+        )
+        .await;
+    let mut asked = Value::Null;
+    for _ in 0..200 {
+        asked = question(&mut c.client, &plan_id).await;
+        if asked["summary"] == "Done?" {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    assert_eq!(asked["summary"], "Done?", "{asked}");
+    let prompts: Vec<String> = c.fake.plans().iter().map(|p| p.prompt.clone()).collect();
+    assert!(
+        prompts
+            .iter()
+            .any(|p| p.contains("The result of task w1 conflicts with master in out.txt")),
+        "{prompts:?}"
+    );
+    assert_eq!(
+        std::fs::read_to_string(c.project.join("out.txt")).unwrap(),
+        "user\n"
+    );
+    assert_eq!(git(&c.project, &["show", "telos/ws-w1:out.txt"]), "task");
+    // 충돌하지 않은 w2만 들어갔습니다.
+    assert!(c.project.join("other.txt").is_file());
+    assert_eq!(git(&c.project, &["rev-parse", "HEAD^1"]), before);
+    assert_eq!(git(&c.project, &["status", "--porcelain"]), "");
+    c.server.shutdown().await.unwrap();
+}
+
+/// 답한 뒤 Core가 멈춰도 다시 시작할 때 이어서 처리합니다. 끝났는지 모르는 반영은 다시 묻습니다 (§14.3).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_restart_finishes_or_asks_again_about_an_answered_merge() {
+    use telos_core::validation::ApprovalService;
+    use telos_schema::{ApprovalActor, ApprovalAnswer};
+    let mut c = serve_git("api-merge-restart", GIT_SETTINGS).await;
+    c.reply(write_task("w1", "out.txt", "hello"));
+    let created = create_plan(&mut c.client, "restart").await;
+    let plan_id = created["result"]["planId"].as_str().unwrap().to_owned();
+    let asked = question(&mut c.client, &plan_id).await;
+    let first = asked["interventionId"].as_str().unwrap().to_owned();
+    // 자동 진행이 멈춘 상태를 만듭니다.
+    c.server.shutdown().await.unwrap();
+    tokio::time::sleep(Duration::from_millis(500)).await;
+
+    // 소비까지 하고 멈춘 승인: 원본에 없으므로 다시 묻습니다.
+    let approvals = &c.core.approvals;
+    let granted = approvals
+        .decide(&first, ApprovalActor::User, ApprovalAnswer::Allow)
+        .await
+        .unwrap();
+    assert!(
+        approvals
+            .consume(&first, &granted.targets, granted.action.as_ref())
+            .await
+            .unwrap()
+    );
+    c.core.recover().await.unwrap();
+    assert!(!c.project.join("out.txt").exists());
+    let pending = c.core.merges.pending(&plan_id).unwrap();
+    assert_eq!(pending.len(), 1);
+    assert!(pending[0].1.reason().contains("Core가 멈췄습니다"));
+
+    // 허용만 저장하고 멈춘 승인: 이어서 반영합니다. 답하지 않은 승인은 재시작해도 남습니다.
+    let second = pending[0].0.approval_id.clone();
+    c.core.recover().await.unwrap();
+    assert_eq!(c.core.merges.pending(&plan_id).unwrap().len(), 1);
+    approvals
+        .decide(&second, ApprovalActor::User, ApprovalAnswer::Allow)
+        .await
+        .unwrap();
+    c.core.recover().await.unwrap();
+    assert!(c.project.join("out.txt").is_file());
+    let head = git(&c.project, &["rev-parse", "HEAD"]);
+    let outcome = c.core.merges.outcome(&second).unwrap().unwrap();
+    assert_eq!(outcome.merge_commit.as_deref(), Some(head.as_str()));
+    // 이미 처리한 승인은 다시 처리하지 않습니다.
+    c.core.recover().await.unwrap();
+    assert_eq!(git(&c.project, &["rev-parse", "HEAD"]), head);
 }

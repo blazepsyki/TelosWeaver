@@ -31,6 +31,7 @@ use crate::{
     artifact::{ArtifactStore, NewArtifact, OutputOrigin, register_reported_outputs},
     persistence::{StateWrite, Store, StoreError, WriteBatch},
     scheduler::{Actor, Scheduler, SchedulerError},
+    workspace::workspace_id_of,
 };
 
 /// Provider 설정에 쓰는 고정 서버 이름입니다.
@@ -431,15 +432,12 @@ impl CoreTaskMcp {
                 "the run has already finished",
             ));
         }
-        let root = match &task.spec.workspace.workspace_id {
-            Some(id) => self
-                .store
-                .workspace(id)
-                .map_err(storage)?
-                .and_then(|w| w.root_path)
-                .map(PathBuf::from),
-            None => None,
-        };
+        let root = self
+            .store
+            .workspace(&workspace_id_of(&task.spec))
+            .map_err(storage)?
+            .and_then(|w| w.root_path)
+            .map(PathBuf::from);
         let artifacts = self.artifacts.clone();
         let spec = task.spec.clone();
         let run_id = scope.run_id.clone();

@@ -111,6 +111,9 @@ fn digest<T: Serialize>(value: &T) -> String {
     )
 }
 
+/// Run 기록에 남기는 실패 이유의 길이 상한입니다.
+const FAILURE_REASON_CHARS: usize = 1000;
+
 fn new_id(prefix: &str) -> Result<String> {
     crate::execution::new_id(prefix).map_err(|e| SchedulerError::Storage { message: e.message })
 }
@@ -731,6 +734,7 @@ impl TaskScheduler {
 
         let mut target = report.status;
         let mut failure = report.failure;
+        let mut reason = report.message.clone();
         if !matches!(
             target,
             RunStatus::Succeeded
@@ -747,6 +751,7 @@ impl TaskScheduler {
         if enforced_stop && is_current && target == RunStatus::Cancelled {
             target = RunStatus::Failed;
             failure = Some(FailureKind::Timeout);
+            reason = Some("the run exceeded its time limit".into());
         }
         if run.status == target {
             return Ok(false);
@@ -761,6 +766,9 @@ impl TaskScheduler {
         );
 
         let mut writes = Vec::new();
+        if target != RunStatus::Succeeded {
+            run.failure_reason = reason.map(|r| r.chars().take(FAILURE_REASON_CHARS).collect());
+        }
         run_transition(&mut run, target, &work.now, &mut writes)?;
         if certain {
             self.settle_intent(&run.run_id, &mut writes)?;
@@ -1120,6 +1128,7 @@ impl TaskScheduler {
             host_id: host_id.clone(),
             session_mode: context.session.mode,
             outcome: None,
+            failure_reason: None,
             created_at: now.clone(),
             finished_at: None,
         };

@@ -1,7 +1,7 @@
-# 실제 `serve` 경로 확인 (SB-29~32)
+# 실제 `serve` 경로 확인 (SB-29~33)
 
 - 작성: `claude-opus-5.6/session-c9336d2c`(PH1-INTEGRATION), 2026-12-28
-- 대상: `ph1/serve` `ecdf63d`, `6a6f98e`(`8db5930` 기준)
+- 대상: §1~4는 `ph1/serve` `ecdf63d`, `6a6f98e`(`8db5930` 기준), §5는 `ph1/merge` `2695016`, `05ab7f2`, `34a0531`(`20e3840` 기준)
 - 배경: Phase 1 E2E는 Core를 시험 코드에서 조립했습니다. 실제 `telos-weaver serve`에서는 마스터가 만든 Task가 거부되고, Turn이 한 번으로 끝나 Plan이 진행되지 않았습니다.
 
 ## 1. 고친 것
@@ -49,4 +49,34 @@
 - Codex·Antigravity를 마스터나 Worker로 쓴 `serve` 실행. 조립한 Core의 E2E만 있습니다([H3_E2E.md](H3_E2E.md)).
 - 실제 Provider의 `request_rework`. 실제 실행에서 마스터는 재작업 대신 새 Task를 만들었고, 사유 전달은 가짜 Provider로 확인했습니다.
 - VS Code 화면([점검표](H3_SCREEN_CHECKLIST.md)), Remote SSH.
-- 결과 Branch를 원본에 반영하는 경로는 없습니다(SB-33).
+- §5의 원본 반영도 화면에서는 확인하지 않았습니다.
+
+## 5. 원본 Branch 반영 (SB-33, OD-48)
+
+완료된 Task의 결과를 승인 뒤 로컬 원본 Branch에 합칩니다. 규칙은 Spec §10에 있습니다.
+
+**자동 시험**(`34a0531`): `phase1_api`의 `approved_results_reach_the_source_branch_and_the_next_task`(허용·거부, 다음 Task가 반영된 파일에서 시작), `a_master_may_merge_when_the_policy_allows_it_and_learns_about_conflicts`, `a_restart_finishes_or_asks_again_about_an_answered_merge`.
+
+| Host | 결과(`34a0531`) |
+|---|---|
+| Windows | Workspace 463개 통과, 실패 0, 무시 71. RN Fork 211개, 확장 49개(토큰 교체 시험 포함) 통과. clippy·fmt 통과 |
+| Linux(Psyki-NAS) | Workspace 463개 통과, 실패 0, 무시 73 |
+
+**실제 Provider**(마스터·Worker Claude `haiku`, §3과 같은 방식):
+
+| Host | Core | 목표 | 결과 |
+|---|---|---|---|
+| Windows | `2695016` | 두 번째 Task가 첫 Task의 파일을 읽어 새 파일 작성 | 66초에 Plan `Completed`. `master`에 Merge Commit 두 개, 내용 일치, 작업 트리 깨끗함 |
+| Linux(Psyki-NAS) | `2695016` | 같음 | 34초에 Plan `Completed`, 결과 같음 |
+| Windows | `34a0531` | 같음 | 48초에 Plan `Completed`, 결과 같음. 실행 중 새 콘솔 창 0개 |
+| Windows | 수정 중 | 파일 하나, 반영 거부 | `master` 변경 없음, 결과 Branch 유지 |
+
+**시험 중 찾아 고친 것**
+
+- Run 실패 이유를 Scheduler가 버리고 있었습니다. `RunRecord.failureReason`에 남깁니다.
+- Worker가 `text/markdown` 출력을 `text/plain`으로 보고하면 받은 뒤 Run을 실패로 처리했습니다. 이제 보고 때 거부해 같은 Run에서 고칠 수 있습니다. 이 거부는 가짜 Provider로만 확인했습니다.
+- Workspace ID를 정하지 않은 Task(`serve`의 기본)는 Task MCP로 파일 출력을 보고할 수 없었습니다.
+- 이전에 Core를 실행한 프로젝트에서 Core를 새로 시작하면 가끔 첫 연결이 인증 실패로 끝났습니다. 새 Core는 주소를 연 다음 토큰을 바꾸는데, 확장이 그 직전에 이전 토큰을 읽은 경우입니다. 확장이 토큰 파일을 다시 읽어 값이 바뀌었으면 한 번 더 연결합니다. 시작·연결 반복에서 수정 전 124회 중 5회 실패, 수정 뒤 84회 모두 성공했습니다(Windows).
+- Windows에서 Core가 `git`을 부를 때마다 콘솔 창이 열렸습니다. 작은 Plan 하나를 실행하는 동안 새 창이 수정 전 32개, 수정 뒤 0개였습니다.
+
+**원인을 찾지 못한 것:** Windows 실행 11회 중 1회에서 Worker가 정상 종료했는데 Run이 실패했습니다. `workspace-diff`가 등록되지 않아 고정 또는 Diff 단계로 보입니다. 자동 재시도는 성공했고 다시 나타나지 않았습니다(SB-35).
