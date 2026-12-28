@@ -8,7 +8,7 @@ GitHub Actions 워크플로 두 개의 동작과 배포 절차입니다. 결정 
 
 | Job | 내용 |
 |---|---|
-| Rust | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked`, `rn-fork`에서 `cargo test --locked` |
+| Rust | `cargo fmt --all --check`, `cargo clippy --workspace --all-targets --locked -- -D warnings`, `cargo test --workspace --locked --no-fail-fast`, `rn-fork`에서 `cargo test --locked --no-fail-fast` |
 | Extension | `extension`에서 `npm ci`, `npm test`(단위 시험) |
 
 - Rust 버전은 워크플로의 `RUST_TOOLCHAIN`(지금 `1.100.0`)으로 고정합니다. 로컬 두 Host와 같은 버전입니다.
@@ -24,6 +24,12 @@ GitHub Actions 워크플로 두 개의 동작과 배포 절차입니다. 결정 
 | `telos-weaver-<버전>-linux-x64.tar.gz` | 같은 구성의 Linux 바이너리(ubuntu-24.04에서 빌드, glibc 2.39 이상) |
 | `telos-weaver-<버전>.vsix` | VS Code 확장 |
 | `SHA256SUMS.txt` | 위 파일의 SHA-256 |
+
+### 배포 기록
+
+| 버전 | 태그 커밋 | 상태 | 비고 |
+|---|---|---|---|
+| 0.1.0 | `fb821a2` (2026-12-28) | Draft | 체크섬과 Windows·Linux 바이너리의 `--version` 확인. `.vsix` 설치는 미확인. 아이콘(`eb31062`)은 태그 뒤에 추가되어 빠져 있음. Worker 위임이 되지 않으므로([SB-29~31](SUPPORT_BACKLOG.md)) 공개하지 않는 것을 권장 |
 
 ### 배포하는 순서
 

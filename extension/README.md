@@ -4,6 +4,14 @@ Phase 1 Local Core API `1.0`에 연결해 마스터 Plan 생성·대화·취소,
 
 ## 준비
 
+> Core 쪽 문제로 확장에서 만든 Plan은 아직 Worker에게 위임되지 않습니다(지원 백로그 SB-29~31). Host 설정에 `[permissions]`가 없으면 마스터도 시작되지 않습니다. 설정 예는 저장소 [README](../README.md#설정)에 있습니다.
+
+### 배포 파일로 설치
+
+VS Code의 **Extensions: Install from VSIX...**로 `telos-weaver-<버전>.vsix`를 설치하고, 압축을 푼 Core의 절대 경로를 `telosWeaver.corePath`에 넣습니다. Remote SSH에서는 원격 쪽에 설치하고 `telosWeaver.hostId`도 지정합니다. 배포 파일은 [배포 절차](../docs/RELEASE.md)를 참고합니다.
+
+### 직접 빌드
+
 저장소 루트에서 Core를 빌드합니다.
 
 ```powershell
@@ -50,6 +58,7 @@ API 토큰은 계약상 사용자 파일에서 읽어 `core.hello` 인증에만 
 
 ## 프로토콜과 제한
 
+- 확장 버전은 `package.json`에서 읽어 `core.hello`의 `clientVersion`으로 보냅니다.
 - Local Core API 버전 `1.0`(Phase 0 `0.2`와 비호환, H0 D13), UTF-8 NDJSON 한 줄 1 MiB, 대기 요청 32개, 요청/연결 기본 제한 5초, 새 Core 시작 준비 대기 기본 60초입니다.
 - `plans.inspect`가 반환한 커서부터 `journal.subscribe`를 열어 `journal.entry` 알림으로 트리를 실시간 갱신합니다. `cursor_expired`나 예기치 않은 구독 종료 시 `plans.inspect` 후 다시 구독합니다.
 - `plans.message`·`plans.cancel`·`tasks.cancel`·`rn.send`는 접수 상태와 실제 완료/전달 상태를 구분해 표시합니다. 어떤 RN Receipt 상태도 Task 완료로 표시하지 않으며, RN 미가용·비호환·Degraded 사유를 그대로 표시합니다.

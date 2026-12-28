@@ -22,7 +22,7 @@
 
 ## 3. 현재 항목
 
-기준: `master` `fa8e69b`, Spec v1.5.7, Claude Code 2.1.310, Codex CLI 0.164.0-alpha.11.1(확장 26.1021.22027), Antigravity `agy` 1.4.7(확장 1.9.0). 2026-11-17 Claude 항목 갱신: `c9df89e`, Claude Code 2.1.325.
+기준(2026-12-28): `master` `3daf2a6`, Spec v1.5.30, Claude Code Windows 2.1.325·Linux 2.1.358, Codex CLI 0.180.0-alpha.5.1, Antigravity `agy` 1.6.4. 행마다 적힌 버전이 다르면 그 버전에서 확인한 내용입니다.
 
 ### 3.1 Provider 기능
 
@@ -34,26 +34,22 @@
 | SB-04 | Claude·Antigravity | 특정 Turn 기준 재개·분기(`source_turn_id`) | 미지원 | CLI에 수단 없음. 실행 전 `native_resume`·`native_fork`로 거부(Claude `ffdc70a`, Antigravity `423b2a3`). Claude 2.1.325 `--help`에서도 변화 없음(2026-11-17, [PH1-CLAUDE 증거](phase-1/evidence/PH1-CLAUDE/README.md)) | CLI가 메시지·Turn 기준 재개·분기 옵션을 제공 | `claude --help`·`agy --help` |
 | SB-05 | Codex | 특정 Turn 기준 Resume(`source_turn_id` + `resume`) | 미구현 | Adapter가 "not implemented"로 거부. App Server 수단은 확인하지 않음. Fork는 `lastTurnId`로 지원 | App Server `thread/resume`의 Turn 지정 수단 확인 뒤 구현·시험 | 설치 CLI의 생성 Schema |
 | SB-06 | Claude·Antigravity | `send_input`(진행 중 Turn 조정) | 설계상 미지원 | "Run당 Turn 1개"(Spec §7.3, REQ-006)와 맞지 않아 후속 입력은 Resume Run. Claude 2.1.325: 실행 중 메시지는 뒤에 도구 호출 경계가 남아 있을 때만 같은 Turn에 들어가고 아니면 새 Turn이 되어 보내는 쪽이 정할 수 없음(2026-11-17, [PH1-CLAUDE 증거](phase-1/evidence/PH1-CLAUDE/README.md)). Antigravity 1.6.4: stream-json의 stdin 한 줄마다 별도 Turn(`result` 2개)으로 실행됨(2026-12-27 Windows·Linux 실환경, [PH1-AGY 증거](phase-1/evidence/PH1-AGY/README.md)) | 같은 Turn에 반영하는 수단 확인, 또는 다중 Turn Run을 계약에 도입 | Claude `env_mid_turn_message_joins_the_turn_only_at_a_tool_boundary`, Antigravity `env_mid_turn_message_starts_a_new_turn_and_send_input_is_rejected` |
-| SB-07 | Claude·Core | 실시간 승인(이월 P1-2) | 미구현(Core 측) | Claude Adapter는 구현·Windows 실환경 통과(§4, `c9df89e`). `ClaudeApprovals::Prompt`로 만든 Adapter만 켜지며 Core가 쓰지 않아 지금은 꺼져 있음. 남은 것: 마스터 판단·사용자 경로·기한, HOST API 라우팅, EXT 승인 UI | MASTER·VALIDATION·HOST·EXT가 `ProviderApprovalRequest` 경로 구현 뒤 Core에서 켬 | H1·H2 승인 경로 시험 |
 | SB-09 | Codex | 명령 실행 외 승인(`fileChange`·권한 확장·MCP) | 미검증 | C3는 명령 실행 승인만 시험. PH1-CODEX(2026-12-27, 0.180): `fileChange` 자동 거부는 Windows·Linux 통과, Allow 미시험. 권한 확장 요청은 두 Host에서 생기지 않음. 시험 MCP 도구는 승인 요청 없이 호출됨 | 권한 확장 요청을 만드는 조건 확인, `fileChange` Allow 시험 | `env_permission_request_is_denied`, `env_file_change_request_is_denied` |
-| SB-20 | Claude (Linux) | `answer_approval` | 미검증 | Windows 2.1.325에서만 실환경 통과. Linux에서는 증거가 없어 `unverified`로 보고됨(2026-11-17, [PH1-CLAUDE 증거](phase-1/evidence/PH1-CLAUDE/README.md)) | `psyki-nas`에서 실환경 시험 실행 | `env_live_approval_allow_and_deny`, `env_live_approval_cancel_before_answer` |
-| SB-21 | Claude (Linux) | Task MCP 주입·Capsule·사전 점검 | 미검증 | Windows에서만 실행. Linux의 기존 기능은 2.1.310 증거와 같은 major.minor 사전 점검 규칙으로 판정되지만 사전 점검 자체를 Linux에서 실행해 보지 않음 | `psyki-nas`에서 실환경 시험 실행 | `env_preflight_passes_and_capabilities_follow_the_evidence`, `env_task_mcp_tool_is_called_only_in_the_injected_run`, `env_capsule_is_a_new_session_without_the_previous_conversation` |
-| SB-22 | Claude | Task MCP 실제 서버 연결 | 미검증 | 시험용 stdio MCP 서버로만 확인. Core의 `telos-weaver task-mcp` 하위 명령은 `6f04d88`에서 생김(Fake Provider 시험만) | 실제 Provider로 연결 | H2 위임 경로 실환경 시험 |
 | SB-23 | Antigravity·Core | 시작 전 권한 집행(`request-review` 기본값 변화) | 미구현 | 1.6.4의 기본 `request-review`는 `--settings` 거부 규칙이 없으면 `run_command`와 Workspace 안 `write_file`을 거부하지 않고 실행함(1.4.7과 다름, PROV-07·SAFE-01). 세션 한정 `--settings '{"permissions":{"deny":[...]}}'`를 주면 `ToolDenied`로 거부됨(2026-12-27 Windows·Linux 실환경, [PH1-AGY 증거](phase-1/evidence/PH1-AGY/README.md) §4.2·§8) | Core 정책(MASTER·HOST)이 Run의 도구 상한을 Antigravity `--settings` 거부 규칙으로 넘기고 Task MCP 허용 규칙과 병합 | `env_tool_denied`, 정책 연결 뒤 H2 시험 |
-| SB-24 | Antigravity | Task MCP 실제 서버 연결 | 미검증 | 시험용 stdio MCP 서버로만 확인(Windows·Linux). Core의 `telos-weaver task-mcp` 하위 명령은 `6f04d88`에서 생김(Fake Provider 시험만) | 실제 Provider로 연결 | H2 실환경 시험 |
 
 ### 3.2 Core·플랫폼
 
 | ID | 대상 | 기능 | 상태 | 이유·근거 | 지원하려면 |
 |---|---|---|---|---|---|
-| SB-11 | Core | `capsule` 세션 모드 | 미구현 | Phase 0 정책·마스터 검증기가 거부(`integration/policy.rs`, `policy/validator.rs`). Claude Adapter는 새 세션으로 시작하고 `capsuleVersionId` 없는 요청을 거부하며 실환경 통과(2026-11-17, [PH1-CLAUDE 증거](phase-1/evidence/PH1-CLAUDE/README.md)). Codex·Antigravity Adapter도 새 세션으로 시작하고 `capsuleVersionId` 없는 요청을 거부하며 실환경 통과(2026-12-27, PH1-CODEX·PH1-AGY 증거). Core의 Capsule 조립은 구현(2026-12-27, `LocalContextBuilder`: 지정 Capsule 조회, 기본 Capsule 생성, Resume·Fork 미지원 시 대체, [PH1-CONTEXT 증거](phase-1/evidence/PH1-CONTEXT/README.md)). 정책 허용(MASTER)과 Launcher 연결(HOST)이 남음 | Capsule 문맥 조립(Spec §8.1)·정책 허용 구현 |
 | SB-12 | Core(Windows) | 정상 종료 신호 | 설계상 미지원 | 취소 시 stdin을 닫고 유예 뒤 Job 강제 종료, 결과를 `TerminatedOnRequest`·`Killed`·자식 회수로 구분. `CTRL_BREAK`는 Provider가 각자 숨은 콘솔을 받아 닿지 않고 `AttachConsole`은 Core 전체 상태를 바꿈(OD-41, [P1-5 증거](phase-1/evidence/PH1-INTEGRATION/P1_5_HOST_PROCESS.md)) | Provider 실행 방식(콘솔 공유)을 바꾸는 결정, 또는 Provider CLI가 별도 종료 요청 수단을 제공할 때 |
 | SB-14 | Core(Linux) | Core와 감시 프로세스 동시 유실, 종료할 수 없는 프로세스, PID Namespace | 범위 밖 | REQ-023 한계(통합 증거 §9.9) | 필요 시 cgroup 등 별도 설계 |
 | SB-15 | 전체 | macOS | 범위 밖 | Phase 0 대상 아님 | 대상 플랫폼 추가 결정 |
 | SB-25 | Core | 검증 종류 `assertion`·`ai-review`·`visual`·`custom`, `schema`의 전체 JSON Schema 평가 | 미구현(P1) | Spec §11.1 P1 범위. `schema`는 JSON 해석·`expectedType`·`requiredKeys`만 검사([PH1-VALIDATION 증거](phase-1/evidence/PH1-VALIDATION/README.md) §3) | Phase 2 검증 확장 |
 | SB-26 | Core(Windows) | 다중 호출 프록시 실행 파일(`rustup`의 `cargo.exe` 등)을 검증 명령으로 실행 | 미지원 | `runtime/windows.rs`가 실행 경로를 정규화해 `argv[0]`이 대상 파일 이름으로 바뀌어 프록시가 `rustup`으로 동작(PH1-VALIDATION 증거 §6) | 정규화 전 이름을 `argv[0]`에 유지 |
-| SB-27 | Core | Provider 승인 요청의 `ApprovalDecision` 기록·기한 처리·전달 직전 재확인, 요청 도착 때 마스터 Turn 자동 시작 | 미검증 | `ph1/sb27`에서 구현(Spec v1.5.21 §4.3, OD-35, [증거](phase-1/evidence/PH1-INTEGRATION/SB27_APPROVALS.md)). 가짜 Provider로만 확인했고 실제 Provider의 승인 요청은 실환경 E2E에서 확인 | 실환경 E2E에서 확인 |
 | SB-28 | Core | 비밀정보 마스킹의 형식 목록 밖 비밀, Local API 토큰, 실제 Provider 출력 확인 | 미검증 | SAFE-04는 Provider 이벤트·검증 로그에 대해 알려진 값과 흔한 형식으로 구현(OD-37, [증거](phase-1/evidence/PH1-INTEGRATION/SAFE04_MASKING.md)). 모양 기반이라 목록 밖 형식은 지나갈 수 있음 | 실환경 출력 확인, 형식 추가 |
+| SB-29 | Core `serve` | 마스터의 Worker Task 생성 | 미구현(결함) | Daemon의 Task 틀(`integration/daemon.rs` `plan_settings`)이 `planId: "template"`이고, 마스터 입력(`master/plan.rs`)이 이를 실제 Plan ID로 바꾸지 않음. 마스터가 틀을 그대로 쓰면 `permission_denied`("task belongs to another project or plan")로 거부. 2026-12-28 Windows에서 실제 Daemon과 Claude `haiku`로 재현(3회 모두 Worker Task 미등록, 이유를 확인한 2회는 위 오류). 시험은 Task 틀을 직접 지정해 드러나지 않음 | 마스터 입력을 만들 때 실제 Plan ID로 바꾸고, `serve`와 Local API를 거치는 위임 시험 추가 |
+| SB-30 | Core `serve`·확장 | 권한 설정이 없을 때의 안내 | 미구현(결함) | `[permissions]`가 없으면 권한이 비어 모든 Run이 거부됨(§13.1대로의 동작). `plans.create`는 성공하고 Plan은 `Active`인데 Run이 생기지 않으며 `plans.inspect`에 이유가 없음. 2026-12-28 Windows에서 재현 | 거부 이유를 `plans.create` 오류나 개입 항목으로 표시. 기본 권한을 둘지는 사용자 결정 |
+| SB-31 | Core | 실행 중 정해지는 Workspace의 쓰기 허용 | 미구현 | `writableWorkspaceIds`는 정확한 ID만 비교하고(`policy/config.rs`) 기본 ID는 `ws-<Task ID>`. Task ID는 마스터가 정하므로 설정에 미리 적을 수 없음. Git 저장소의 기본 Worker 틀은 쓰기이므로 거부됨. 코드로 확인했으며 SB-29에 막혀 실행으로는 확인하지 못함 | 권한 표현 방식 결정(예: Core가 만든 격리 Worktree 쓰기를 따로 허용) 뒤 구현 |
 
 ### 3.3 확장·환경
 
@@ -77,3 +73,10 @@
 | SB-08 Codex `send_input`·`answer_approval`(Linux) 미검증 | 2026-12-27 `psyki-nas` `codex-cli 0.180.0-alpha.5.1`에서 두 시험 통과, 내장 증거 추가 | [PH1-CODEX 증거](phase-1/evidence/PH1-CODEX/README.md) §4.3 |
 | SB-10 Antigravity `native_resume`·`native_fork`가 Phase 0 기준으로 `unverified` | 2026-12-27 H0 판정 기준(`judge`·사전 점검) 적용, 1.6.4 Windows·Linux 실환경 통과와 내장 증거 추가. `native_fork`는 SB-01로 미지원 유지 | [PH1-AGY 증거](phase-1/evidence/PH1-AGY/README.md) §4.4 |
 | SB-13 Linux Local API 다른 사용자 접근 거부·`XDG_RUNTIME_DIR` 없는 대체 경로 미검증 | 2026-12-27 `psyki-nas`에서 실제 Daemon으로 `/tmp/telos-weaver-<uid>`(0700)·Socket 0600 확인, 다른 uid(65534)의 Socket·토큰 접근 거부 | [P1-5 증거](phase-1/evidence/PH1-INTEGRATION/P1_5_HOST_PROCESS.md) |
+| SB-07 실시간 승인의 Core 측(이월 P1-2) 미구현 | 2026-12-27 승인 기록·마스터 판단·사용자 경로·기한을 구현하고 실제 Claude로 E2E-14 통과(Windows·Linux). 기본값은 꺼짐(OD-36) | [H3 E2E](phase-1/evidence/PH1-INTEGRATION/H3_E2E.md), [SB-27 증거](phase-1/evidence/PH1-INTEGRATION/SB27_APPROVALS.md) |
+| SB-11 Core의 `capsule` 세션 모드 미구현 | 2026-12-27 정책 허용·Capsule 조립·Launcher 연결. Antigravity Fork 미지원 때 Capsule 대체가 E2E-01에서 통과(Windows·Linux) | [H3 E2E](phase-1/evidence/PH1-INTEGRATION/H3_E2E.md), [PH1-CONTEXT 증거](phase-1/evidence/PH1-CONTEXT/README.md) |
+| SB-20 Claude Linux `answer_approval` 미검증 | 2026-12-27 `psyki-nas` Claude 2.1.358에서 통과, 내장 증거 추가 | `edce791`, [PH1-CLAUDE 증거](phase-1/evidence/PH1-CLAUDE/README.md) §4.4 |
+| SB-21 Claude Linux Task MCP 주입·Capsule·사전 점검 미검증 | 2026-12-27 `psyki-nas` 실환경 17개 통과 | [PH1-CLAUDE 증거](phase-1/evidence/PH1-CLAUDE/README.md) §4.4 |
+| SB-22 Claude의 실제 Task MCP 서버 연결 미검증 | 2026-12-27 보고·위임 통과(Windows·Linux) | [H3 E2E](phase-1/evidence/PH1-INTEGRATION/H3_E2E.md) |
+| SB-24 Antigravity의 실제 Task MCP 서버 연결 미검증 | 2026-12-27 보고 통과(Windows `957016f`), 보고·위임·동시 실행 거부 통과(Linux). 상충 자료 시험은 모델이 셸을 쓰려다 거부되어 실패(필수 아님) | [H3 E2E](phase-1/evidence/PH1-INTEGRATION/H3_E2E.md) |
+| SB-27 Provider 승인 요청 경로를 가짜 Provider로만 확인 | 2026-12-27 실제 Claude로 사용자 거부, 마스터 자동 Turn과 허용 통과(Windows·Linux) | [H3 E2E](phase-1/evidence/PH1-INTEGRATION/H3_E2E.md) |
