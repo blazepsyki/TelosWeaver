@@ -80,6 +80,7 @@ function ui(opts = {}) {
       },
       showInformationMessage: async (message) => {
         infos.push(message);
+        return opts.infoChoice?.(message);
         messages.push(message);
         return undefined;
       },
@@ -463,10 +464,24 @@ test("Phase 1 end-to-end UI flows against fake API 1.0 server: plans, live journ
               options: ["진행", "중단"],
               createdAt: "2026-12-27T00:00:00Z",
             },
+            {
+              interventionId: "approval-merge-1",
+              planId: "plan-ui-1",
+              kind: "approval",
+              taskId: "task-ui-1",
+              summary: "작업 task-ui-1의 결과를 master Branch에 반영할까요?",
+              reason: "바뀐 파일 1개: out.txt",
+              options: ["allow", "deny"],
+              targets: [{ artifactId: "art-merge-1", versionId: "ver-merge-1" }],
+              approvalId: "approval-merge-1",
+              createdAt: "2026-12-27T00:00:01Z",
+            },
           ],
         });
       case "interventions.answer":
-        return replyError(s, r, "unsupported_method", "stubbed in Phase 1");
+        return r.params.interventionId === "approval-merge-1"
+          ? reply(s, r, { requestId: "answer-1", accepted: true })
+          : replyError(s, r, "unsupported_method", "stubbed in Phase 1");
       default:
         return reply(s, r, {});
     }
@@ -507,7 +522,11 @@ test("Phase 1 end-to-end UI flows against fake API 1.0 server: plans, live journ
       0, // openArtifact -> workspace-diff
       0, // listInterventions -> int-1
       0, // option -> "진행"
+      1, // listInterventions -> approval-merge-1
+      (items) => items.find((i) => i.value === "view"),
     ],
+    infoChoice: (message) =>
+      message.includes("반영할까요?") ? "허용" : undefined,
     errorChoices: ["다시 시도"],
     warningChoices: [undefined, "취소 요청"],
   });
@@ -606,6 +625,15 @@ test("Phase 1 end-to-end UI flows against fake API 1.0 server: plans, live journ
     fixture.errors.some((m) => m.includes("unsupported_method")),
     "must show clear Korean message for unsupported_method",
   );
+
+  // 7-1) 원본 반영 승인: Diff를 먼저 열고 알림에서 허용합니다 (GIT-04·05).
+  await fixture.commands.get("telosWeaver.listInterventions")(planNodes[0].node);
+  const mergeDoc = fixture.openedDocs.at(-1);
+  assert.match(String(mergeDoc.uri), /art-merge-1/);
+  assert.equal(mergeDoc.languageId, "diff");
+  const mergeAnswer = calls.filter((c) => c.method === "interventions.answer").at(-1);
+  assert.equal(mergeAnswer.params.interventionId, "approval-merge-1");
+  assert.deepEqual(mergeAnswer.params.answer, { kind: "approval", answer: "allow" });
 
   // 8) Reload persistence (UI-07): new extension instance with same workspaceState re-reads plan-ui-1
   fixture.close();

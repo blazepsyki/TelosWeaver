@@ -11,7 +11,7 @@
 //! - `tasks.tool`은 Task MCP 자격 연결에서만 받습니다. 도구 오류는 `ApiError.details`에 `TaskToolError`로 넣습니다.
 //! - 개입(§17, UI-03): 마스터 질문(`ask_user`), 사용자가 결정할 승인 기록(§11.2), 응답 가능한 Provider 승인 요청(§4.3)을
 //!   `interventions.list`로 보여 줍니다. Provider 요청의 ID는 `provider:<요청 ID>`입니다. 질문의 답과 승인 결정은 마스터 Turn으로
-//!   알리고, `human` 검증에 걸린 승인은 검증 판정까지 확정합니다.
+//!   알리고, 완료된 Task의 원본 Branch 반영 승인(`git-merge`)은 허용하면 반영한 뒤 그 결과를 알립니다. `human` 검증에 걸린 승인은 검증 판정까지 확정합니다.
 use std::{
     collections::{HashMap, VecDeque},
     sync::{
@@ -500,6 +500,18 @@ impl Phase1Api {
         }
     }
 
+    /// 사용자가 결정했으니 이 Plan을 이어서 진행합니다. Core가 다시 시작해 잊은 Plan도 다시 맡습니다.
+    fn resume(&self, plan_id: &str) {
+        self.turns
+            .lock()
+            .unwrap()
+            .entry(plan_id.to_owned())
+            .or_default()
+            .progress
+            .user_input();
+        self.wake(plan_id);
+    }
+
     fn deps(&self) -> PlanDeps {
         self.core.plan_deps()
     }
@@ -631,6 +643,17 @@ impl Phase1Api {
     /// 다음 자동 Turn입니다. 기다릴 일만 있거나 사용자에게 물었으면 `None`입니다.
     async fn next_turn(&self, plan_id: &str) -> Result<Option<TurnMessage>, ApiError> {
         let controller = self.controller(plan_id)?;
+        // 완료된 Task의 원본 반영을 먼저 처리합니다 (§10, OD-48). 닫힌 Plan에는 새로 묻지 않습니다.
+        let active = controller.status().map_err(store_error)? == PlanStatus::Active;
+        let news = self
+            .core
+            .merges
+            .advance(plan_id, active)
+            .await
+            .map_err(store_error)?;
+        if let Some(plan) = self.turns.lock().unwrap().get_mut(plan_id) {
+            plan.progress.note(news);
+        }
         let view = controller.view().await.map_err(store_error)?;
         let step = self
             .turns
@@ -832,6 +855,7 @@ impl Phase1Api {
                     summary: q.question,
                     reason: q.reason,
                     options: q.options,
+                    targets: vec![],
                     approval_id: None,
                     expires_at: None,
                     created_at: q.created_at,
@@ -847,7 +871,13 @@ impl Phase1Api {
             {
                 continue;
             }
+            let merge = self
+                .core
+                .merges
+                .offer(&approval.approval_id)
+                .map_err(store_error)?;
             let summary = match &approval.action {
+                _ if merge.is_some() => merge.as_ref().map(|m| m.summary()).unwrap_or_default(),
                 Some(action) => format!("{:?} approval: {}", approval.kind, action.action),
                 None => format!("{:?} approval", approval.kind),
             };
@@ -857,12 +887,15 @@ impl Phase1Api {
                 kind: InterventionKind::Approval,
                 task_id: approval.task_id.clone(),
                 summary,
-                reason: if approval.user_only {
+                reason: if let Some(merge) = &merge {
+                    merge.reason()
+                } else if approval.user_only {
                     "only the user can decide this approval".into()
                 } else {
                     "approval requested".into()
                 },
                 options: vec!["allow".into(), "deny".into()],
+                targets: approval.targets,
                 approval_id: Some(approval.approval_id),
                 expires_at: approval.expires_at,
                 created_at: approval.created_at,
@@ -884,6 +917,7 @@ impl Phase1Api {
                 summary: pending.request.summary,
                 reason,
                 options: vec!["allow".into(), "deny".into()],
+                targets: vec![],
                 approval_id: pending.approval_id,
                 expires_at: Some(pending.expires_at),
                 created_at: pending.requested_at,
@@ -1007,18 +1041,29 @@ impl Phase1Api {
                         .map_err(|e| api_error(ApiErrorCode::Internal, &format!("{e:?}")))?;
                 }
             }
-            let verdict = match answer {
-                ApprovalAnswer::Allow => "allowed",
-                ApprovalAnswer::Deny => "denied",
-            };
-            notify = Some((
-                decided.plan_id,
-                format!(
-                    "The user {verdict} approval {} for task {}.",
-                    decided.approval_id,
-                    decided.task_id.as_deref().unwrap_or("-")
-                ),
-            ));
+            let merge = self
+                .core
+                .merges
+                .offer(&decided.approval_id)
+                .map_err(store_error)?;
+            if merge.is_some() {
+                // 반영은 뒤에서 하고 결과를 다음 Turn에 알립니다 (§10). 큰 저장소에서도 응답이 늦지 않습니다.
+                self.resume(&decided.plan_id);
+                notify = None;
+            } else {
+                let verdict = match answer {
+                    ApprovalAnswer::Allow => "allowed",
+                    ApprovalAnswer::Deny => "denied",
+                };
+                notify = Some((
+                    decided.plan_id,
+                    format!(
+                        "The user {verdict} approval {} for task {}.",
+                        decided.approval_id,
+                        decided.task_id.as_deref().unwrap_or("-")
+                    ),
+                ));
+            }
         } else {
             return Err(api_error(ApiErrorCode::NotFound, "unknown intervention"));
         }

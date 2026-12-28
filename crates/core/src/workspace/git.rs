@@ -195,6 +195,18 @@ pub(super) fn parse_name_status(raw: &[u8]) -> Vec<FileChange> {
     changes
 }
 
+/// `-z` 파일 이름 목록을 읽습니다.
+pub(super) fn parse_names(raw: &[u8]) -> Vec<String> {
+    raw.split(|b| *b == 0)
+        .filter(|name| !name.is_empty())
+        .map(|name| {
+            String::from_utf8_lossy(name)
+                .trim_end_matches('\n')
+                .to_string()
+        })
+        .collect()
+}
+
 /// `git worktree list --porcelain`에서 그 Branch를 꺼내 둔 작업 트리 경로를 찾습니다.
 pub(super) fn checked_out_at(worktree_list: &str, branch: &str) -> Option<PathBuf> {
     let target = format!("branch refs/heads/{branch}");

@@ -358,6 +358,14 @@ export function interventionsListResult(
         typeof item.summary !== "string" ||
         typeof item.reason !== "string" ||
         !Array.isArray(item.options) ||
+        (item.targets !== undefined &&
+          (!Array.isArray(item.targets) ||
+            item.targets.some(
+              (target) =>
+                !record(target) ||
+                !isNonEmptyString(target.artifactId) ||
+                !isNonEmptyString(target.versionId),
+            ))) ||
         typeof item.createdAt !== "string",
     )
   ) {

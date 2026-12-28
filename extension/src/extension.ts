@@ -154,6 +154,10 @@ export function activate(context: vscode.ExtensionContext) {
     });
   });
 
+  planStore.on("merge", (_planId: string, line: string) => {
+    void vscode.window.showInformationMessage(line);
+  });
+
   let lastStatus: string | undefined;
   connection.on("state", (state) => {
     if (state.phase !== "connected") {
@@ -782,15 +786,41 @@ export function activate(context: vscode.ExtensionContext) {
       const item = picked.item;
       let answer: InterventionAnswer | undefined;
       if (item.kind === "approval") {
+        const target = item.targets?.[0];
         const decision = await vscode.window.showQuickPick(
           [
             { label: "허용 (allow)", value: "allow" as const },
             { label: "거부 (deny)", value: "deny" as const },
+            ...(target
+              ? [
+                  {
+                    label: "변경 내용 보기",
+                    description: "Diff를 연 뒤 알림에서 결정합니다.",
+                    value: "view" as const,
+                  },
+                ]
+              : []),
           ],
           { placeHolder: `승인 요청 응답: ${item.summary}` },
         );
         if (!decision) return;
-        answer = { kind: "approval", answer: decision.value };
+        let value = decision.value;
+        if (value === "view" && target) {
+          await openArtifactDocument({
+            ...target,
+            outputName: "workspace-diff",
+          });
+          // 알림은 문서를 읽는 동안 남아 있습니다. 닫으면 요청은 대기 상태 그대로입니다.
+          const chosen = await vscode.window.showInformationMessage(
+            item.summary,
+            "허용",
+            "거부",
+          );
+          if (!chosen) return;
+          value = chosen === "허용" ? "allow" : "deny";
+        }
+        if (value === "view") return;
+        answer = { kind: "approval", answer: value };
       } else if (item.options.length > 0) {
         const chosen = await vscode.window.showQuickPick(
           [

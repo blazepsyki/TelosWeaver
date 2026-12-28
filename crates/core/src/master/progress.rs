@@ -3,6 +3,7 @@
 //! - 마스터가 정할 일이 있으면(시작할 수 있는 Task, 실행이 끝난 Task, 거부된 결정, 모두 끝난 Plan) 다음 Turn입니다.
 //! - Worker·검증·승인처럼 끝나기를 기다릴 일만 있으면 기다립니다. 상태가 바뀌면 다시 판단합니다.
 //! - 사용자 질문이 열려 있으면 답할 때까지 새 Turn을 시작하지 않습니다. 이미 실행 중인 Task는 계속됩니다.
+//! - 사용자가 정할 원본 반영 승인이 있을 때도 새 Turn을 시작하지 않습니다. 다음 Task가 반영된 파일에서 시작하게 합니다.
 //! - Plan 상태가 그대로인 Turn이 [`MAX_STALLED_TURNS`]번 이어지거나, 사용자 입력 없이 [`MAX_AUTO_TURNS`]번을 넘거나,
 //!   Turn을 실행하지 못하면 멈추고 사용자에게 묻습니다.
 use serde_json::json;
@@ -26,7 +27,7 @@ const ERROR_CHARS: usize = 500;
 /// 다음 할 일을 정할 때 보는 Plan 상태입니다.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct PlanView {
-    /// 새 마스터 Turn을 시작할 수 있음(Plan이 `Active`, 제어용 Task가 Turn을 받을 수 있음, 열린 질문 없음)
+    /// 새 마스터 Turn을 시작할 수 있음(Plan이 `Active`, 제어용 Task가 Turn을 받을 수 있음, 열린 질문과 사용자가 정할 원본 반영 없음)
     pub open: bool,
     /// 끝나기를 기다리는 실행·검증·승인·대기열이 있음
     pub busy: bool,
@@ -54,6 +55,8 @@ pub struct AutoProgress {
     seen: Option<String>,
     /// 직전 Turn의 결과를 마스터에게 알리는 문장
     last: String,
+    /// 직전 Turn 뒤에 생긴 일. 다음 Turn에 한 번 알립니다.
+    notes: Vec<String>,
     failure: Option<String>,
 }
 
@@ -78,6 +81,11 @@ impl AutoProgress {
         } else {
             format!("Your previous turn ended as {:?}.", turn.run_status)
         };
+    }
+
+    /// 다음 Turn에 알릴 일을 더합니다.
+    pub fn note(&mut self, notes: Vec<String>) {
+        self.notes.extend(notes);
     }
 
     /// Turn을 실행하지 못했습니다. 사용자가 확인할 때까지 다시 시도하지 않습니다.
@@ -123,7 +131,10 @@ impl AutoProgress {
         } else {
             "Decide the next step from the current plan state."
         };
-        NextStep::Turn(format!("{}\n{guide}", self.last).trim().to_owned())
+        let mut lines = vec![self.last.clone()];
+        lines.append(&mut self.notes);
+        lines.push(guide.into());
+        NextStep::Turn(lines.join("\n").trim().to_owned())
     }
 }
 
@@ -206,7 +217,9 @@ impl PlanController {
             .task(&Self::master_task_id(self.plan_id()))
             .map_err(store_error)?;
         let questions = questions::open_questions(store, self.plan_id()).map_err(store_error)?;
+        let merges = self.pending_merges()?;
         let open = plan.status == PlanStatus::Active
+            && !merges.iter().any(|(approval, _)| approval.user_only)
             && questions.is_empty()
             && master.is_some_and(|task| {
                 matches!(
@@ -223,7 +236,8 @@ impl PlanController {
             })
         };
         let mut busy = false;
-        let mut actionable = false;
+        // 마스터가 결정할 수 있는 원본 반영이 남아 있으면 그것부터 정합니다.
+        let mut actionable = !merges.is_empty();
         for task in &tasks {
             if task.status.is_terminal() {
                 continue;
@@ -247,7 +261,9 @@ impl PlanController {
             open,
             busy,
             actionable,
-            finished: !tasks.is_empty() && tasks.iter().all(|t| t.status.is_terminal()),
+            finished: !tasks.is_empty()
+                && merges.is_empty()
+                && tasks.iter().all(|t| t.status.is_terminal()),
             fingerprint: args_digest(&self.state_json()?),
         })
     }
