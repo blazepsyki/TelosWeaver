@@ -37,8 +37,8 @@
 
 | 판정 | 행 수 |
 | --- | --- |
-| 충족 | 90 |
-| 부분 | 9 |
+| 충족 | 89 |
+| 부분 | 10 |
 | 미검증(UI 화면) | 6 |
 | 미충족(구현 없음) | 0 |
 
@@ -46,11 +46,11 @@
 
 ## 4. H3 통과 전에 남은 것
 
-**먼저 고칠 것(2026-12-28 발견):** 실제 `telos-weaver serve`를 확장의 Client 코드로 연결해 Plan을 만들어 보니 Worker 위임이 되지 않았습니다. 원인은 [지원 백로그](../../../SUPPORT_BACKLOG.md) SB-29(Task 틀의 `planId`), SB-30(권한 설정이 없을 때 이유 미표시), SB-31(쓰기 Workspace 허용 방식)입니다. 2절의 E2E는 Core를 시험 코드에서 조립하고 Task 틀과 권한을 지정했으므로 이 경로를 확인하지 못했습니다. 3절의 집계는 각 행에 적힌 시험 기준이라 바꾸지 않았지만, 고친 뒤 `serve`를 거치는 E2E를 추가하고 관련 행을 다시 확인해야 합니다. 아래 3번의 화면 확인도 그 뒤에 할 수 있습니다.
+**`serve` 경로(2026-12-28):** 실제 `telos-weaver serve`에서 Worker 위임과 자동 진행이 되지 않던 문제(SB-29~32)를 고쳤고, 두 OS의 실제 실행과 Local API를 거치는 자동 시험으로 확인했습니다([증거](H3_SERVE.md)). 확인하면서 GIT-05를 "부분"으로 내렸습니다. 승인된 결과를 원본 Branch에 반영하는 구성 요소는 있지만 `serve`에서 부르는 경로가 없습니다([지원 백로그](../../../SUPPORT_BACKLOG.md) SB-33). Phase 1에서 연결할지, 제한으로 두고 확정할지 사용자 결정이 필요합니다.
 
 1. **PH1-RN 남은 연결**: RN Fork·Client·Core API(`rn.status`·`rn.send`)·Daemon 연결은 끝났습니다(W·L). 확장의 RN 상태·사유·버전 표시와 `telos.rnSend`의 접수·Receipt 분리 표시도 구현했습니다(`a85a605`, 단위 W·L·Extension Host W). 실제 화면 확인만 남았습니다(COMM-05·08, UI-10). RN 설치·제거는 독립 도구 `telos-rn setup`이 맡고 Core에 설치 명령을 두지 않기로 했습니다(OD-40, CFG-03·E2E-09 충족). 실제 사용자 설정 설치(RN-01)도 W·L에서 끝났습니다(OD-43, [PH1-RN §9](../PH1-RN/README.md)).
 2. **Linux 실제 Provider E2E**: 끝났습니다. Antigravity는 Linux 실환경 13/13과 E2E-01(Codex 마스터·초안, Agy 검토·요약)이 통과했습니다. Remote SSH에서는 Agy를 `hidden`으로 써야 인증되며, Psyki-NAS Host 설정에 넣었습니다(OD-42). Claude는 사용자가 NAS에서 다시 로그인한 뒤 실환경 17/17(CLI 2.1.358)과 Phase 1 E2E 3개(e2e01·coding·e2e14, 마스터·Worker Claude `haiku`, 검토 Agy `hidden`, 127.75초)가 통과했습니다. Linux 승인 경로 증거를 추가했습니다(`edce791`).
-3. **Remote SSH와 확장 화면 확인**: UI-01~04·06, AGENT-05, R 환경(SESS-03, OPS-01, UI-07, E2E-07)이 남았습니다. 실제 VS Code 화면은 사용자 확인이 필요합니다(OD-23). 15행(미검증 6, 부분 9)의 절차와 기대 화면은 [화면 확인 점검표](H3_SCREEN_CHECKLIST.md)에 있습니다.
+3. **Remote SSH와 확장 화면 확인**: UI-01~04·06, AGENT-05, R 환경(SESS-03, OPS-01, UI-07, E2E-07)이 남았습니다. 실제 VS Code 화면은 사용자 확인이 필요합니다(OD-23). 15행(미검증 6, 화면 확인만 남은 부분 9)의 절차와 기대 화면은 [화면 확인 점검표](H3_SCREEN_CHECKLIST.md)에 있습니다.
 4. **이월 P1-5·P1-4(HOST)**: 끝났습니다. Windows 정상 종료는 stdin EOF만 쓰고 결과를 구분해 남기며 SB-12는 제한으로 유지합니다(OD-41). Linux Local API 대체 경로와 다른 사용자 거부(SB-13)는 NAS에서 확인했습니다([증거](P1_5_HOST_PROCESS.md)). SAFE-03의 Claude·Agy Linux 실환경도 통과했습니다.
 
 ## 5. 이번 확인에서 고친 결함

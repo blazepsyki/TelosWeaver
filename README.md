@@ -10,27 +10,23 @@
 - 외부 에이전트가 실행한 CLI 세션 표시(Codex·Claude Code·Antigravity): [VS Code에서 세션 확인](docs/AGENT_CLI_VSCODE_SESSIONS.md)
 - 지원하지 않거나 아직 검증하지 않은 기능과 지원 조건: [지원 백로그](docs/SUPPORT_BACKLOG.md)
 
-## 현재 상태 — Phase 0 완료, Phase 1 구현·자동 시험 완료, 실사용 경로 수정과 화면 확인 남음
+## 현재 상태 — Phase 0 완료, Phase 1 구현·자동 시험 완료, 화면 확인 남음
 
-버전은 `0.1.0`(Core·확장)이며 GitHub에는 Draft Release로만 올라가 있습니다. **아직 실사용할 수 있는 상태가 아닙니다.** 아래 "알려진 문제"를 먼저 읽어 주십시오.
+목표 하나를 넣으면 마스터가 작업을 나누고, Worker 실행과 완료 판정을 거쳐 Plan 종료까지 이어집니다(2026-12-28 Windows·Linux의 실제 `telos-weaver serve`와 Claude `haiku`로 확인). GitHub의 Draft Release `0.1.0`은 이 수정 전에 만든 것이라 Worker 위임이 되지 않습니다. 지금은 직접 빌드해 주십시오.
 
 | 게이트 | 상태 |
 |---|---|
 | G0~G3 Phase 0 | 통과 확정(2026-10-26, [대조표](docs/phase-0/evidence/PH0-INTEGRATION/G3_ACCEPTANCE.md)): Windows 로컬·Linux(`psyki-nas`)·단일 Remote SSH |
 | H0 공통 계약 | 통과 확정(2026-11-16) |
 | H1 수직 경로 | 통과(2026-12-27, [기록](docs/phase-1/evidence/PH1-INTEGRATION/H1_VERTICAL.md)) |
-| H2 구성 통합 | 진행 중. 구성 요소는 모두 병합했고 `serve` 경로의 문제(SB-29~31)가 남음 |
-| H3 Phase 1 수용 | 진행 중. [대조표](docs/phase-1/H0_ACCEPTANCE_MAP.md) 105행 중 충족 90, 부분 9, 미검증 6 ([보고](docs/phase-1/evidence/PH1-INTEGRATION/H3_REPORT.md), [화면 확인 점검표](docs/phase-1/evidence/PH1-INTEGRATION/H3_SCREEN_CHECKLIST.md)) |
+| H2 구성 통합 | 진행 중. 구성 요소를 모두 병합했고 `serve` 경로의 문제(SB-29~32)를 고침. H3와 함께 확정 예정 |
+| H3 Phase 1 수용 | 진행 중. [대조표](docs/phase-1/H0_ACCEPTANCE_MAP.md) 105행 중 충족 89, 부분 10, 미검증 6 ([보고](docs/phase-1/evidence/PH1-INTEGRATION/H3_REPORT.md), [화면 확인 점검표](docs/phase-1/evidence/PH1-INTEGRATION/H3_SCREEN_CHECKLIST.md)) |
 
-**알려진 문제** (2026-12-28 Windows에서 실제 `telos-weaver serve`로 확인, [지원 백로그](docs/SUPPORT_BACKLOG.md))
+**알아 둘 제한**([지원 백로그](docs/SUPPORT_BACKLOG.md))
 
-| ID | 문제 |
-|---|---|
-| SB-29 | `serve`가 마스터에게 주는 Worker Task 틀의 `planId`가 실제 Plan ID가 아니어서, 마스터가 만든 Task가 등록되지 않고 거부됩니다. VS Code 확장도 이 경로를 쓰므로 Worker 위임이 되지 않습니다 |
-| SB-30 | Host 설정에 `[permissions]`가 없으면 모든 Run이 거부됩니다. Plan은 `Active`로 만들어지지만 마스터가 시작되지 않고, Plan 조회 결과에 이유가 나오지 않습니다 |
-| SB-31 | 쓰기 허용 목록은 Workspace ID를 정확히 적어야 하는데 그 ID(`ws-<Task ID>`)는 마스터가 실행 중에 정합니다. Git 저장소에서 Worker 쓰기를 미리 허용할 방법이 없습니다(코드로 확인) |
-
-Phase 1 실환경 E2E는 Core를 시험 코드에서 직접 조립하고 Task 틀과 권한을 지정해 통과했기 때문에 이 문제가 드러나지 않았습니다.
+- Worker가 고친 파일은 원본이 아니라 Task별 로컬 브랜치 `telos/ws-<Task ID>`에 커밋됩니다. 원본 브랜치에 합치는 기능은 아직 연결되지 않아 직접 `git merge`해야 하고, 각 Task는 원본의 현재 커밋에서 시작하므로 다른 Task가 만든 변경을 보지 못합니다(SB-33).
+- Core를 다시 시작하면 진행 중이던 Plan은 멈춰 있습니다. Plan에 메시지를 보내면 이어집니다.
+- Host 설정에 `[permissions]`가 있어야 합니다. 없으면 Plan을 만들 때 빠진 항목을 알려 줍니다.
 
 **구현하고 시험한 것**
 
@@ -43,7 +39,7 @@ Phase 1 실환경 E2E는 Core를 시험 코드에서 직접 조립하고 Task �
   | Antigravity | `google.google-antigravity` (`~/.gemini/bin/agy`) | 1.6.4 | Resume. Fork 미지원, 확장 목록 표시 보장 안 함(OD-44) |
 
 - **Core Daemon (`telos-weaver serve`):** 토큰 인증 Local API `1.0`(Windows Named Pipe / Unix Socket, NDJSON). 프로젝트별 SQLite 저장소와 재시작 복구, 단일 Scheduler, Context Snapshot·Capsule, Git Worktree, 불변 Artifact, 검증·승인, 비밀정보 마스킹을 포함합니다.
-- **마스터:** 결정 8종을 Core가 검증해 집행하고, 필요한 질문만 사용자에게 올립니다.
+- **마스터:** 결정 8종을 Core가 검증해 집행하고, 그 결과와 Worker 종료를 다음 마스터 Turn으로 이어 줍니다. 필요한 질문만 사용자에게 올리며, 모든 작업이 끝난 뒤 "계획 완료"를 고르면 Plan이 끝납니다.
 - **Task MCP:** Worker가 `telos-weaver task-mcp`로 하위 작업 위임과 결과 보고를 합니다. 연결 자격은 Run마다 다릅니다.
 - **실제 Provider E2E:** 초안 → 다른 Provider 검토 → 최종, 코딩(Worktree → 명령 검증 → Diff → 완료), Worker 승인, 상충 자료 질문이 Windows·Linux에서 통과했습니다([증거](docs/phase-1/evidence/PH1-INTEGRATION/H3_E2E.md)).
 - **Reason Network Fork (`telos-rn`):** Reason CLI 연동·자동 업데이트·계정 로그인을 제거한 Fork입니다. Core가 Host 설정 `rnExecutable`의 실행 파일을 띄우고 `rn.send`로 메시지를 보냅니다. 에이전트 연결은 사용자가 `telos-rn setup`으로 직접 합니다.
@@ -121,17 +117,17 @@ role = "master"
 [providers.claude]
 models = ["haiku"]
 
-[permissions]                                   # 없으면 모든 Run이 거부됩니다 (SB-30)
+[permissions]                                   # 없으면 Plan을 만들 수 없습니다
 providers = ["claude", "codex", "agy"]
 hostIds = ["windows-local"]                     # Core의 --host-id와 같아야 합니다
 workspaceModes = ["none", "git-worktree"]
-writableWorkspaceIds = []                       # Workspace ID를 정확히 적어야 합니다 (SB-31)
+writableWorkspaceIds = []                       # directory 방식에만 적용. git-worktree 쓰기는 위 모드 허용으로 충분합니다
 commands = []
 network = false
 masterApprovableActions = []                    # 여기 없는 행위는 사용자만 승인합니다
 ```
 
-위 권한으로 마스터 Run이 시작되는 것까지 확인했습니다. 그다음 Worker 위임은 SB-29 때문에 되지 않습니다. Linux Remote SSH에서는 `[providers.agy]`에 `vscodeListing = "hidden"`을 둬야 Antigravity가 인증됩니다(OD-42).
+Git 저장소에서 `git-worktree`를 허용하면 Worker는 Core가 만든 격리 폴더에만 씁니다. Linux Remote SSH에서는 `[providers.agy]`에 `vscodeListing = "hidden"`을 둬야 Antigravity가 인증됩니다(OD-42).
 
 기본 예산은 Provider별 동시 실행 1개라서 Worker는 같은 Provider의 하위 작업을 위임할 수 없습니다(OD-31).
 

@@ -47,9 +47,8 @@
 | SB-25 | Core | 검증 종류 `assertion`·`ai-review`·`visual`·`custom`, `schema`의 전체 JSON Schema 평가 | 미구현(P1) | Spec §11.1 P1 범위. `schema`는 JSON 해석·`expectedType`·`requiredKeys`만 검사([PH1-VALIDATION 증거](phase-1/evidence/PH1-VALIDATION/README.md) §3) | Phase 2 검증 확장 |
 | SB-26 | Core(Windows) | 다중 호출 프록시 실행 파일(`rustup`의 `cargo.exe` 등)을 검증 명령으로 실행 | 미지원 | `runtime/windows.rs`가 실행 경로를 정규화해 `argv[0]`이 대상 파일 이름으로 바뀌어 프록시가 `rustup`으로 동작(PH1-VALIDATION 증거 §6) | 정규화 전 이름을 `argv[0]`에 유지 |
 | SB-28 | Core | 비밀정보 마스킹의 형식 목록 밖 비밀, Local API 토큰, 실제 Provider 출력 확인 | 미검증 | SAFE-04는 Provider 이벤트·검증 로그에 대해 알려진 값과 흔한 형식으로 구현(OD-37, [증거](phase-1/evidence/PH1-INTEGRATION/SAFE04_MASKING.md)). 모양 기반이라 목록 밖 형식은 지나갈 수 있음 | 실환경 출력 확인, 형식 추가 |
-| SB-29 | Core `serve` | 마스터의 Worker Task 생성 | 미구현(결함) | Daemon의 Task 틀(`integration/daemon.rs` `plan_settings`)이 `planId: "template"`이고, 마스터 입력(`master/plan.rs`)이 이를 실제 Plan ID로 바꾸지 않음. 마스터가 틀을 그대로 쓰면 `permission_denied`("task belongs to another project or plan")로 거부. 2026-12-28 Windows에서 실제 Daemon과 Claude `haiku`로 재현(3회 모두 Worker Task 미등록, 이유를 확인한 2회는 위 오류). 시험은 Task 틀을 직접 지정해 드러나지 않음 | 마스터 입력을 만들 때 실제 Plan ID로 바꾸고, `serve`와 Local API를 거치는 위임 시험 추가 |
-| SB-30 | Core `serve`·확장 | 권한 설정이 없을 때의 안내 | 미구현(결함) | `[permissions]`가 없으면 권한이 비어 모든 Run이 거부됨(§13.1대로의 동작). `plans.create`는 성공하고 Plan은 `Active`인데 Run이 생기지 않으며 `plans.inspect`에 이유가 없음. 2026-12-28 Windows에서 재현 | 거부 이유를 `plans.create` 오류나 개입 항목으로 표시. 기본 권한을 둘지는 사용자 결정 |
-| SB-31 | Core | 실행 중 정해지는 Workspace의 쓰기 허용 | 미구현 | `writableWorkspaceIds`는 정확한 ID만 비교하고(`policy/config.rs`) 기본 ID는 `ws-<Task ID>`. Task ID는 마스터가 정하므로 설정에 미리 적을 수 없음. Git 저장소의 기본 Worker 틀은 쓰기이므로 거부됨. 코드로 확인했으며 SB-29에 막혀 실행으로는 확인하지 못함 | 권한 표현 방식 결정(예: Core가 만든 격리 Worktree 쓰기를 따로 허용) 뒤 구현 |
+| SB-33 | Core `serve`·확장 | Worktree 결과를 원본 Branch에 반영, 앞 Task의 변경을 이어받는 Task | 미구현(연결 없음) | `WorkspaceManager::merge`는 구현·시험했지만(GIT-05) 부르는 마스터 결정·API·화면이 없음. Worktree는 항상 원본의 현재 HEAD에서 만들어 다른 Task의 결과가 들어가지 않음. 지금은 결과 Branch(`telos/ws-<Task ID>`)를 마스터 상태와 마지막 질문에 알려 주고, 같은 파일을 다루는 일은 Task 하나로 묶도록 마스터에게 안내함 | 승인 뒤 반영하는 API·개입 항목 추가, Task의 시작 Commit을 의존 Task 결과로 정하는 방식 결정 |
+| SB-34 | Core | 검증 실패 사유의 Worker 전달 | 미구현(P1) | 필수 검증이 실패하면 Task가 바로 `Ready`가 되고, 다음 Worker Run의 입력에는 실패 내용이 없음. 마스터의 `request_rework` 사유는 전달됨(v1.5.31) | Phase 2 VERIFY-05(실패 근거 기반 재작업) |
 
 ### 3.3 확장·환경
 
@@ -80,3 +79,7 @@
 | SB-22 Claude의 실제 Task MCP 서버 연결 미검증 | 2026-12-27 보고·위임 통과(Windows·Linux) | [H3 E2E](phase-1/evidence/PH1-INTEGRATION/H3_E2E.md) |
 | SB-24 Antigravity의 실제 Task MCP 서버 연결 미검증 | 2026-12-27 보고 통과(Windows `957016f`), 보고·위임·동시 실행 거부 통과(Linux). 상충 자료 시험은 모델이 셸을 쓰려다 거부되어 실패(필수 아님) | [H3 E2E](phase-1/evidence/PH1-INTEGRATION/H3_E2E.md) |
 | SB-27 Provider 승인 요청 경로를 가짜 Provider로만 확인 | 2026-12-27 실제 Claude로 사용자 거부, 마스터 자동 Turn과 허용 통과(Windows·Linux) | [H3 E2E](phase-1/evidence/PH1-INTEGRATION/H3_E2E.md) |
+| SB-29 마스터가 만든 Worker Task가 `planId` 불일치로 모두 거부됨(`serve`) | 2026-12-28 Task 틀에 실제 Plan·프로젝트 ID를 넣음. 실제 `serve`(Windows·Linux, Claude `haiku`)에서 생성·실행·완료 확인 | [serve E2E](phase-1/evidence/PH1-INTEGRATION/H3_SERVE.md) |
+| SB-30 권한 설정이 없을 때 이유 없이 멈춤 | 2026-12-28 `plans.create`가 마스터·Worker 권한을 먼저 검사해 `forbidden`과 고칠 설정 항목을 돌려주고, 확장이 안내 문장으로 보여 줌. 기본 권한은 두지 않음 | [serve E2E](phase-1/evidence/PH1-INTEGRATION/H3_SERVE.md) |
+| SB-31 실행 중 정해지는 Worktree의 쓰기를 허용할 수 없음 | 2026-12-28 `git-worktree` 쓰기는 `workspaceModes` 허용으로 충분하게 함(OD-46, 사용자 결정) | [serve E2E](phase-1/evidence/PH1-INTEGRATION/H3_SERVE.md) |
+| SB-32 마스터가 메시지 하나에 Turn 하나만 실행해 Plan이 스스로 진행되지 않음. 실행·대기 기한도 Daemon에서 적용되지 않음 | 2026-12-28 자동 진행과 기한 확인을 Daemon에 연결(OD-47) | [serve E2E](phase-1/evidence/PH1-INTEGRATION/H3_SERVE.md) |

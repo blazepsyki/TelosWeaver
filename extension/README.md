@@ -4,7 +4,7 @@ Phase 1 Local Core API `1.0`에 연결해 마스터 Plan 생성·대화·취소,
 
 ## 준비
 
-> Core 쪽 문제로 확장에서 만든 Plan은 아직 Worker에게 위임되지 않습니다(지원 백로그 SB-29~31). Host 설정에 `[permissions]`가 없으면 마스터도 시작되지 않습니다. 설정 예는 저장소 [README](../README.md#설정)에 있습니다.
+> Host 설정에 `[permissions]`가 있어야 Plan을 만들 수 있습니다. 없으면 추가할 항목을 알려 줍니다. 설정 예는 저장소 [README](../README.md#설정)에 있습니다. 마스터가 질문을 열면 알림의 **답하기**로 바로 답할 수 있고, 모든 작업이 끝난 뒤 "계획 완료"를 고르면 Plan이 끝납니다. Worker가 고친 파일은 `telos/ws-<Task ID>` 브랜치에 있습니다.
 
 ### 배포 파일로 설치
 

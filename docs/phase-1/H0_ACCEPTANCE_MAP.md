@@ -80,7 +80,7 @@ Spec §19.6.2와 배정표 §5에 따라 §18의 P0 항목·혼합 단계 항목
 | GIT-02 | 같은 Worktree의 동시 Writer 차단 | WORKSPACE, SCHED | C·I | W | 충족. C·I W·L: `workspace_locks::writer_excludes_everyone_and_readers_share`, `scheduler_runs::busy_workspace_is_refused_without_side_effects` |
 | GIT-03 | Base·Dirty·기존 변경 기록과 보존 | WORKSPACE | C·I | W·L | 충족. C·I W·L: `workspace_git::prepare_records_the_baseline_and_isolates_the_source` |
 | GIT-04 | 대상 Revision의 변경 파일·Diff 표시 | WORKSPACE, EXT | C·I·E | W | 부분. C·I W·L: `workspace_git::freeze_and_diff_cover_every_change_kind`. E W: `phase1::coding_*`(Diff Artifact). 확장 Diff 보기 E 미검증(UI-04) |
-| GIT-05 | 원본 Branch 반영에 개별 행위 정책·승인 적용 | WORKSPACE, VALIDATION, MASTER | I | W | 충족. I W·L: `workspace_git::merge_requires_the_exact_approved_head`, `merge_into_*` |
+| GIT-05 | 원본 Branch 반영에 개별 행위 정책·승인 적용 | WORKSPACE, VALIDATION, MASTER | I | W | 부분. I W·L: `workspace_git::merge_requires_the_exact_approved_head`, `merge_into_*`. 승인된 Revision만 반영하는 구성 요소는 시험했지만 `serve`에서 부르는 결정·API가 없음(SB-33) |
 | GIT-08 | 검증·승인·반영 대상 Revision 동일성 | WORKSPACE, VALIDATION | C·I | W | 충족. C·I W·L: `validation_validator::command_validation_pins_targets_and_runs_in_frozen_git_revision`, `workspace_git::merge_requires_the_exact_approved_head` |
 | ART-01 | 텍스트·파일·JSON·Diff 등록·조회 | ARTIFACT | C·I | W | 충족. C·I W·L: `artifact_store`(bytes_round_trip_*, json_and_diff_kinds_*) |
 | ART-02 | Output 이름과 Producer 기반 InputBinding | ARTIFACT, CONTEXT | C·I | W | 충족. C·I W·L: `artifact_inputs::task_output_binding_uses_the_accepted_result` |

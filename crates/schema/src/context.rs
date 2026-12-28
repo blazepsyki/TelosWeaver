@@ -106,6 +106,15 @@ pub struct StrategyFallback {
     pub capability: Option<String>,
 }
 
+/// 이 Run이 따라야 할 재작업 요청입니다 (§9.4, §11.3). Task 계약은 그대로이고 고칠 점만 더합니다.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "camelCase")]
+pub struct ReworkRequest {
+    /// 반려된 결과를 낸 Run
+    pub run_id: String,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextSnapshot {
@@ -131,6 +140,9 @@ pub struct ContextSnapshot {
     pub issues: Vec<InputIssue>,
     /// 알려진 가정과 미해결 질문
     pub assumptions: Vec<String>,
+    /// 같은 Task Revision에서 마지막으로 받은 재작업 요청. 없으면 첫 실행입니다.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rework: Option<ReworkRequest>,
     /// `capsule` 전략에서 전달한 Capsule Artifact
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub capsule: Option<ArtifactVersionRef>,

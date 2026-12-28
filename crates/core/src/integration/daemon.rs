@@ -264,6 +264,8 @@ impl Phase1Daemon {
             settings,
         ));
         Phase1Api::watch_provider_approvals(&api);
+        Phase1Api::start_auto_progress(&api)
+            .map_err(|e| format!("automatic plan progress could not start: {}", e.message))?;
         // RN은 Host 설정 `rnExecutable`이 있을 때만 띄웁니다. 상태 폴더는 프로젝트별 상태 폴더 아래 `rn`입니다(§12.3·§12.5).
         // RN 장애는 실행 감독과 무관합니다(SAFE-12): Managed Run의 추적·취소·결과 보존은 그대로입니다.
         let rn_executable = api
@@ -320,6 +322,7 @@ impl Phase1Daemon {
     /// 연결부터 닫아 새 요청을 받지 않은 뒤, 진행 중인 Run을 취소하고 종료를 기다립니다.
     /// 돌려주는 값은 시간 안에 종료를 확인하지 못한 Run입니다.
     pub async fn shutdown(self, timeout: Duration) -> Result<Vec<String>, String> {
+        self.api.stop_auto_progress();
         let closed = self.server.shutdown().await;
         let unconfirmed = self.api.core().host.shutdown(timeout).await;
         self.rn.shutdown().await;

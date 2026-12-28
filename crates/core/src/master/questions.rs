@@ -13,6 +13,8 @@ use crate::persistence::{StateWrite, Store, StoreError, WriteBatch};
 
 pub const QUESTION_SCOPE: &str = "user-question";
 pub const ANSWER_SCOPE: &str = "user-question-answer";
+/// Plan을 끝내는 선택지입니다. 모든 Task가 끝난 뒤의 질문에 Core가 붙이고, 고르면 마스터 Turn 없이 Plan을 `Completed`로 둡니다.
+pub const FINISH_PLAN_OPTION: &str = "계획 완료";
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,7 +25,7 @@ pub struct UserQuestion {
     pub reason: String,
     pub options: Vec<String>,
     pub related_task_ids: Vec<String>,
-    /// 질문을 연 마스터 결정의 멱등 키
+    /// 질문을 연 마스터 결정의 멱등 키. Core가 자동 진행을 멈추며 연 질문은 `core:auto-progress`입니다.
     pub decision_key: String,
     pub created_at: String,
 }

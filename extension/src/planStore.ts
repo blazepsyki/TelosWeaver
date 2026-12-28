@@ -78,6 +78,16 @@ export function formatControlEntry(planId: string, entry: JournalEntry): string 
         : "원인 미상";
     return `[Plan ${planId}] 마스터 Turn 실패 (message=${messageId ?? "-"}): ${rawError}`;
   }
+  if (event === "user-question-opened") {
+    const question =
+      typeof payload.question === "string"
+        ? payload.question.replace(/\s+/g, " ").slice(0, 300)
+        : "-";
+    return `[Plan ${planId}] 사용자 질문: ${question}`;
+  }
+  if (event === "user-question-answered") {
+    return `[Plan ${planId}] 사용자 질문에 답했습니다.`;
+  }
   return `[Plan ${planId}] 제어 알림 (${event})`;
 }
 
@@ -401,16 +411,28 @@ export class PlanStore extends EventEmitter {
       }
     } else if (entry.kind === "control") {
       const event = typeof payload.event === "string" ? payload.event : "unknown";
-      snap.lastMasterTurn = {
-        event,
-        messageId:
-          typeof payload.messageId === "string" ? payload.messageId : undefined,
-        runId: typeof payload.runId === "string" ? payload.runId : undefined,
-        runStatus:
-          typeof payload.runStatus === "string" ? payload.runStatus : undefined,
-        error: typeof payload.error === "string" ? payload.error : undefined,
-        recordedAt: entry.recordedAt,
-      };
+      if (event.startsWith("master-turn-")) {
+        snap.lastMasterTurn = {
+          event,
+          messageId:
+            typeof payload.messageId === "string"
+              ? payload.messageId
+              : undefined,
+          runId: typeof payload.runId === "string" ? payload.runId : undefined,
+          runStatus:
+            typeof payload.runStatus === "string"
+              ? payload.runStatus
+              : undefined,
+          error: typeof payload.error === "string" ? payload.error : undefined,
+          recordedAt: entry.recordedAt,
+        };
+      } else if (event === "user-question-opened") {
+        // `plans.inspect`의 개수에는 답하지 않은 질문이 들어 있습니다. 다음 조회 전까지 같은 기준으로 맞춥니다.
+        snap.pendingInterventions += 1;
+        this.emit("question", planId, formatControlEntry(planId, entry));
+      } else if (event === "user-question-answered") {
+        snap.pendingInterventions = Math.max(0, snap.pendingInterventions - 1);
+      }
       this.emit("control", formatControlEntry(planId, entry));
     } else if (entry.kind === "decision-applied") {
       const decisionKind =

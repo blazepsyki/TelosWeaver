@@ -13,8 +13,10 @@
 mod controller;
 mod output;
 mod plan;
+mod progress;
 pub mod questions;
 
 pub use controller::{MasterController, MasterSettings, MasterTurn, PlanTaskView, RunExecutor};
 pub use output::{MasterOutput, master_prompt, parse_master_output};
 pub use plan::{PlanController, PlanDeps, PlanError, PlanSettings, PlanTurn};
+pub use progress::{AutoProgress, MAX_AUTO_TURNS, MAX_STALLED_TURNS, NextStep, PlanView};

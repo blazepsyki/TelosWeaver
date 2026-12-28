@@ -35,7 +35,9 @@ pub const PLAN: &str = "plan-host";
 /// - `gap`: 순서 번호가 빠진 이벤트
 /// - `say <text>`: 응답 본문으로 `text`를 내고 정상 종료. `$TOKEN`은 그 Run의 Task MCP 토큰(자격 파일)으로 바꿉니다
 /// - `approve <action>`: 응답 가능한 승인 요청(`req-<Run ID>`)을 낸 뒤 답을 받으면 정상 종료. 답은 `answers`에 남습니다
-/// - 마스터 Run(`role: master`): `replies`에서 꺼낸 글을 답합니다. 글의 `$REQUEST`는 Prompt에 보이는 첫 승인 요청 ID로 바꿉니다.
+/// - 마스터 Run(`role: master`): `replies`에서 꺼낸 글을 답합니다. 글의 `$REQUEST`는 Prompt에 보이는 첫 승인 요청 ID로,
+///   `$RUN`은 Prompt에 보이는 마지막 Run ID로 바꿉니다. `copy-task <id> <objective>`는 Prompt의 Task 틀을 그대로 복사하고
+///   두 자리만 바꾼 `create_tasks` 결정입니다(실제 마스터가 받는 지시와 같음).
 pub struct Fake {
     board: Arc<LaunchBoard>,
     plans: Mutex<Vec<LaunchPlan>>,
@@ -154,6 +156,25 @@ impl AgentAdapter for Fake {
                 && let Some((request, _)) = rest.split_once('"')
             {
                 reply = reply.replace("$REQUEST", request);
+            }
+            if let Some((_, rest)) = plan.prompt.rsplit_once("\"runId\":\"")
+                && let Some((run, _)) = rest.split_once('"')
+            {
+                reply = reply.replace("$RUN", run);
+            }
+            if let Some(rest) = reply.strip_prefix("copy-task ") {
+                let (id, objective) = rest.split_once(' ').unwrap();
+                let template = plan
+                    .prompt
+                    .lines()
+                    .map(str::trim)
+                    .find(|line| line.starts_with("{\"id\":\"<NEW_TASK_ID>\""))
+                    .expect("the prompt shows the task template")
+                    .replace("<NEW_TASK_ID>", id)
+                    .replace("<OBJECTIVE_AS_PLAIN_TEXT>", objective);
+                reply = format!(
+                    "```json\n{{\"kind\":\"create_tasks\",\"payload\":{{\"tasks\":[{template}]}},\"rationale\":\"copy\"}}\n```"
+                );
             }
             format!("reply {reply}")
         } else if let Some(text) = task.objective.strip_prefix("say ") {

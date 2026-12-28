@@ -4,6 +4,8 @@
 //!   처음 결과, 다른 내용은 `conflict`입니다. 기록은 저장소의 멱등 범위 `api`에 둡니다.
 //! - 마스터 Turn은 오래 걸리므로 `plans.message`는 접수만 하고 뒤에서 실행합니다. Plan마다 한 번에 한 Turn입니다.
 //!   결과는 Journal(`DecisionApplied`, 실패는 `Control`)로 알립니다.
+//! - Daemon은 [`Phase1Api::start_auto_progress`]로 결정 집행 결과와 Worker 종료를 다음 Turn에 이어 줍니다(§4.2, OD-47).
+//!   켜지 않으면 메시지 하나에 Turn 하나입니다.
 //! - `plans.inspect`·`tasks.inspect`의 `cursor`는 상태를 읽기 전의 마지막 Journal 순서입니다. 그 커서부터 구독하면
 //!   빠짐없이 이어집니다(이미 반영된 항목이 다시 올 수 있음).
 //! - `tasks.tool`은 Task MCP 자격 연결에서만 받습니다. 도구 오류는 `ApiError.details`에 `TaskToolError`로 넣습니다.
@@ -11,8 +13,11 @@
 //!   `interventions.list`로 보여 줍니다. Provider 요청의 ID는 `provider:<요청 ID>`입니다. 질문의 답과 승인 결정은 마스터 Turn으로
 //!   알리고, `human` 검증에 걸린 승인은 검증 판정까지 확정합니다.
 use std::{
-    collections::HashMap,
-    sync::{Arc, Mutex, OnceLock},
+    collections::{HashMap, VecDeque},
+    sync::{
+        Arc, Mutex, OnceLock, Weak,
+        atomic::{AtomicBool, Ordering},
+    },
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
 
@@ -21,7 +26,7 @@ use futures::StreamExt;
 use serde_json::{Value, json};
 use telos_schema::{
     AgentSelection, ApprovalActor, ApprovalAnswer, ApprovalState, ArtifactVersionRef,
-    IdempotencyRecord, JournalKind, JournalScope, TaskToolError, TaskToolErrorCode,
+    IdempotencyRecord, JournalKind, JournalScope, PlanStatus, TaskToolError, TaskToolErrorCode,
     ValidationJobStatus, ValidationKind,
     api::{
         AcceptedResult, ApiError, ApiErrorCode, ApiMethod, ArtifactsReadParams,
@@ -43,7 +48,10 @@ use crate::{
     artifact::ArtifactStore,
     execution::{api_error, new_id},
     integration::{Phase1Core, RnService},
-    master::{PlanController, PlanDeps, PlanSettings, questions},
+    master::{
+        AutoProgress, NextStep, PlanController, PlanDeps, PlanError, PlanSettings, PlanTurn,
+        questions,
+    },
     mcp::TaskMcpService,
     persistence::{StateWrite, Store, WriteBatch},
     scheduler::{Actor, Scheduler, SchedulerError},
@@ -56,14 +64,37 @@ const IDEMPOTENCY_SCOPE: &str = "api";
 const JOURNAL_PAGE: usize = 256;
 const JOURNAL_POLL: Duration = Duration::from_millis(200);
 const PROVIDER_PREFIX: &str = "provider:";
+/// 자동 진행을 켠 Core가 실행·대기 기한을 확인하는 간격입니다 (§13.2).
+const DEADLINE_CHECK: Duration = Duration::from_secs(5);
+/// Core가 자동 진행을 멈추며 연 질문의 `decisionKey`
+const AUTO_PROGRESS_KEY: &str = "core:auto-progress";
+
+struct TurnMessage {
+    controller: PlanController,
+    message_id: String,
+    text: String,
+}
+
+/// Plan 하나의 Turn 순서와 자동 진행 상태입니다. `running`인 동안 작업 하나만 이 Plan의 Turn을 실행합니다.
+#[derive(Default)]
+struct PlanTurns {
+    messages: VecDeque<TurnMessage>,
+    running: bool,
+    /// 판단하는 사이에 Plan 상태가 바뀌었음
+    dirty: bool,
+    progress: AutoProgress,
+}
 
 pub struct Phase1Api {
     core: Arc<Phase1Core>,
     project_id: String,
     host_id: String,
     plan_settings: PlanSettings,
-    /// Plan별 마스터 Turn 직렬화
-    turns: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Plan별 마스터 Turn 순서
+    turns: Arc<Mutex<HashMap<String, PlanTurns>>>,
+    /// 자동 진행을 켰을 때의 자기 참조. 없으면 메시지 하나에 Turn 하나입니다.
+    auto: OnceLock<Weak<Self>>,
+    stopping: AtomicBool,
     /// Daemon이 띄운 RN 연결 (§12.3). 없으면 `rn.status`는 연결 안 됨, `rn.send`는 `unavailable`입니다.
     rn: OnceLock<Arc<RnService>>,
 }
@@ -127,6 +158,58 @@ fn from_tool(e: TaskToolError) -> ApiError {
     }
 }
 
+/// Turn 하나를 실행해 결과를 Journal과 자동 진행 기억에 남깁니다.
+async fn run_turn(
+    turns: &Mutex<HashMap<String, PlanTurns>>,
+    store: &dyn Store,
+    message: TurnMessage,
+) {
+    let TurnMessage {
+        controller,
+        message_id,
+        text,
+    } = message;
+    let plan_id = controller.plan_id().to_owned();
+    let digest = || controller.state_json().map(|state| args_digest(&state));
+    let result = async {
+        let before = digest()?;
+        let turn = controller.turn(&text).await?;
+        Ok::<(PlanTurn, String, String), PlanError>((turn, before, digest()?))
+    }
+    .await;
+    let payload = match &result {
+        Ok((turn, ..)) => json!({
+            "event": "master-turn-finished",
+            "messageId": message_id,
+            "runId": turn.run_id,
+            "runStatus": turn.run_status,
+        }),
+        Err(error) => json!({
+            "event": "master-turn-failed",
+            "messageId": message_id,
+            "error": format!("{error:?}"),
+        }),
+    };
+    if let Some(plan) = turns.lock().unwrap().get_mut(&plan_id) {
+        match &result {
+            Ok((turn, before, after)) => plan.progress.turn_finished(before, after, turn),
+            Err(error) => plan.progress.turn_failed(&format!("{error:?}")),
+        }
+    }
+    let Value::Object(payload) = payload else {
+        return;
+    };
+    let _ = store.apply(WriteBatch::new(vec![StateWrite::Journal {
+        scope: JournalScope {
+            plan_id: Some(plan_id),
+            task_id: None,
+            run_id: None,
+        },
+        kind: JournalKind::Control,
+        payload,
+    }]));
+}
+
 fn check_key(key: &str) -> Result<(), ApiError> {
     if key.is_empty() || key.len() > 256 {
         return Err(api_error(
@@ -172,7 +255,9 @@ impl Phase1Api {
             project_id,
             host_id,
             plan_settings,
-            turns: Mutex::new(HashMap::new()),
+            turns: Arc::default(),
+            auto: OnceLock::new(),
+            stopping: AtomicBool::new(false),
             rn: OnceLock::new(),
         }
     }
@@ -341,9 +426,78 @@ impl Phase1Api {
                     pending.request.summary,
                     pending.expires_at,
                 );
-                api.spawn_turn(controller, message_id, text);
+                api.spawn_turn(controller, message_id, text, false);
             }
         })
+    }
+
+    /// 결정 집행 결과와 Worker·검증 종료를 다음 마스터 Turn으로 이어 줍니다 (§4.2, OD-47). 실행·대기 기한도 함께 확인합니다.
+    /// 이 호출 뒤에 메시지를 받은 Plan만 이어 갑니다. Core가 다시 시작한 뒤의 기존 Plan은 사용자가 메시지를 보내면 이어집니다.
+    pub fn start_auto_progress(api: &Arc<Self>) -> Result<tokio::task::JoinHandle<()>, ApiError> {
+        let mut cursor = api.core.store.last_sequence().map_err(store_error)?;
+        let weak = Arc::downgrade(api);
+        let _ = api.auto.set(weak.clone());
+        Ok(tokio::spawn(async move {
+            let mut checked = tokio::time::Instant::now();
+            loop {
+                tokio::time::sleep(JOURNAL_POLL).await;
+                let Some(api) = weak.upgrade() else {
+                    return;
+                };
+                if api.stopping.load(Ordering::SeqCst) {
+                    return;
+                }
+                if checked.elapsed() >= DEADLINE_CHECK {
+                    let _ = api.core.scheduler.enforce_deadlines().await;
+                    checked = tokio::time::Instant::now();
+                }
+                match api.core.store.journal_after(None, cursor, JOURNAL_PAGE) {
+                    Ok(Some(entries)) => {
+                        let mut changed: Vec<String> = Vec::new();
+                        for entry in entries {
+                            cursor = entry.sequence;
+                            if let Some(plan_id) = entry.scope.plan_id
+                                && !changed.contains(&plan_id)
+                            {
+                                changed.push(plan_id);
+                            }
+                        }
+                        for plan_id in changed {
+                            api.wake(&plan_id);
+                        }
+                    }
+                    // 읽지 않은 항목이 정리됐으면 지금부터 보고, 아는 Plan을 모두 다시 판단합니다.
+                    Ok(None) => {
+                        cursor = api.core.store.last_sequence().unwrap_or(cursor);
+                        let known: Vec<String> =
+                            api.turns.lock().unwrap().keys().cloned().collect();
+                        for plan_id in known {
+                            api.wake(&plan_id);
+                        }
+                    }
+                    Err(_) => {}
+                }
+            }
+        }))
+    }
+
+    /// 새 마스터 Turn을 더 시작하지 않습니다. Daemon이 Run을 취소하기 전에 부릅니다.
+    pub fn stop_auto_progress(&self) {
+        self.stopping.store(true, Ordering::SeqCst);
+    }
+
+    /// 이 Core가 진행 중인 Plan의 상태가 바뀌었으니 다시 판단합니다.
+    fn wake(&self, plan_id: &str) {
+        let mut turns = self.turns.lock().unwrap();
+        let Some(plan) = turns.get_mut(plan_id) else {
+            return;
+        };
+        if plan.running {
+            plan.dirty = true;
+        } else {
+            plan.running = true;
+            self.spawn_worker(plan_id.to_owned());
+        }
     }
 
     fn deps(&self) -> PlanDeps {
@@ -401,48 +555,107 @@ impl Phase1Api {
             .map_err(store_error)
     }
 
-    fn turn_lock(&self, plan_id: &str) -> Arc<tokio::sync::Mutex<()>> {
-        self.turns
-            .lock()
-            .unwrap()
-            .entry(plan_id.to_owned())
-            .or_default()
-            .clone()
+    /// 마스터 Turn을 뒤에서 실행합니다. 실패는 Journal `Control`로 남깁니다. `from_user`는 사용자가 보낸 입력인지입니다.
+    fn spawn_turn(
+        &self,
+        controller: PlanController,
+        message_id: String,
+        text: String,
+        from_user: bool,
+    ) {
+        let plan_id = controller.plan_id().to_owned();
+        let mut turns = self.turns.lock().unwrap();
+        let plan = turns.entry(plan_id.clone()).or_default();
+        if from_user {
+            plan.progress.user_input();
+        }
+        plan.messages.push_back(TurnMessage {
+            controller,
+            message_id,
+            text,
+        });
+        if !plan.running {
+            plan.running = true;
+            self.spawn_worker(plan_id);
+        }
     }
 
-    /// 마스터 Turn을 뒤에서 실행합니다. 실패는 Journal `Control`로 남깁니다.
-    fn spawn_turn(&self, controller: PlanController, message_id: String, text: String) {
-        let lock = self.turn_lock(controller.plan_id());
+    /// `running`을 켠 쪽만 부릅니다.
+    fn spawn_worker(&self, plan_id: String) {
+        let turns = self.turns.clone();
         let store = self.core.store.clone();
+        let auto = self.auto.get().cloned();
         tokio::spawn(async move {
-            let _turn = lock.lock().await;
-            let plan_id = controller.plan_id().to_owned();
-            let payload = match controller.turn(&text).await {
-                Ok(turn) => json!({
-                    "event": "master-turn-finished",
-                    "messageId": message_id,
-                    "runId": turn.run_id,
-                    "runStatus": turn.run_status,
-                }),
-                Err(error) => json!({
-                    "event": "master-turn-failed",
-                    "messageId": message_id,
-                    "error": format!("{error:?}"),
-                }),
-            };
-            let Value::Object(payload) = payload else {
-                return;
-            };
-            let _ = store.apply(WriteBatch::new(vec![StateWrite::Journal {
-                scope: JournalScope {
-                    plan_id: Some(plan_id),
-                    task_id: None,
-                    run_id: None,
-                },
-                kind: JournalKind::Control,
-                payload,
-            }]));
+            loop {
+                let message = {
+                    let mut turns = turns.lock().unwrap();
+                    let Some(plan) = turns.get_mut(&plan_id) else {
+                        return;
+                    };
+                    plan.dirty = false;
+                    let message = plan.messages.pop_front();
+                    if message.is_none() && auto.is_none() {
+                        plan.running = false;
+                        return;
+                    }
+                    message
+                };
+                if let Some(message) = message {
+                    run_turn(&turns, store.as_ref(), message).await;
+                    continue;
+                }
+                let next = match auto.as_ref().and_then(Weak::upgrade) {
+                    Some(api) if !api.stopping.load(Ordering::SeqCst) => {
+                        api.next_turn(&plan_id).await
+                    }
+                    _ => Ok(None),
+                };
+                let mut turns = turns.lock().unwrap();
+                let Some(plan) = turns.get_mut(&plan_id) else {
+                    return;
+                };
+                match next {
+                    Ok(Some(message)) => plan.messages.push_back(message),
+                    Ok(None) if plan.dirty || !plan.messages.is_empty() => {}
+                    // 상태를 읽지 못하면 멈춥니다. 다음 변경이나 메시지 때 다시 판단합니다.
+                    Ok(None) | Err(_) if plan.messages.is_empty() => {
+                        plan.running = false;
+                        return;
+                    }
+                    _ => {}
+                }
+            }
         });
+    }
+
+    /// 다음 자동 Turn입니다. 기다릴 일만 있거나 사용자에게 물었으면 `None`입니다.
+    async fn next_turn(&self, plan_id: &str) -> Result<Option<TurnMessage>, ApiError> {
+        let controller = self.controller(plan_id)?;
+        let view = controller.view().await.map_err(store_error)?;
+        let step = self
+            .turns
+            .lock()
+            .unwrap()
+            .get_mut(plan_id)
+            .map(|plan| plan.progress.next(&view));
+        match step {
+            Some(NextStep::Turn(text)) => Ok(Some(TurnMessage {
+                controller,
+                message_id: new_id("message")?,
+                text,
+            })),
+            Some(NextStep::Ask(payload)) => {
+                questions::open(
+                    self.core.store.as_ref(),
+                    plan_id,
+                    &payload,
+                    AUTO_PROGRESS_KEY,
+                )
+                .map_err(store_error)?;
+                Ok(None)
+            }
+            Some(NextStep::Wait) | None => Ok(None),
+        }
     }
 
     fn controller(&self, plan_id: &str) -> Result<PlanController, ApiError> {
@@ -521,7 +734,19 @@ impl Phase1Api {
             p.constraints.clone(),
         )
         .await
-        .map_err(store_error)?;
+        .map_err(|e| match e {
+            PlanError::NotPermitted { role, denial } => ApiError {
+                code: ApiErrorCode::Forbidden,
+                message: format!("the {role} cannot run: {}", denial.message),
+                details: Some(json!({
+                    "kind": "permission",
+                    "role": role,
+                    "setting": denial.setting,
+                    "value": denial.value,
+                })),
+            },
+            other => store_error(other),
+        })?;
         let result = serialized(PlansCreateResult {
             plan_id: plan_id.clone(),
             master_task_id: PlanController::master_task_id(&plan_id),
@@ -533,6 +758,7 @@ impl Phase1Api {
             controller,
             message_id,
             "Plan the work for the goal and create the first tasks.".into(),
+            true,
         );
         Ok(result)
     }
@@ -548,7 +774,13 @@ impl Phase1Api {
             message_id: message_id.clone(),
         })?;
         self.remember("plans.message", &p.idempotency_key, &digest, &result)?;
-        self.spawn_turn(controller, message_id, p.text);
+        // 끝낸 Plan에 메시지를 보내면 다시 이어 갑니다.
+        if controller.status().map_err(store_error)? == PlanStatus::Completed {
+            controller
+                .set_status(PlanStatus::Active)
+                .map_err(store_error)?;
+        }
+        self.spawn_turn(controller, message_id, p.text, true);
         Ok(result)
     }
 
@@ -570,7 +802,10 @@ impl Phase1Api {
             .map_err(store_error)?
             .iter()
             .filter(|a| a.state == telos_schema::ApprovalState::Pending)
-            .count() as u32;
+            .count() as u32
+            + questions::open_questions(store.as_ref(), &p.plan_id)
+                .map_err(store_error)?
+                .len() as u32;
         serialized(PlansInspectResult {
             plan,
             tasks,
@@ -725,13 +960,21 @@ impl Phase1Api {
                     other => store_error(other),
                 },
             )?;
-            notify = Some((
-                question.plan_id,
-                format!(
-                    "The user answered your question {} (\"{}\"): {text}",
-                    question.question_id, question.question
-                ),
-            ));
+            let finished = text == questions::FINISH_PLAN_OPTION
+                && question.options.contains(&text)
+                && self
+                    .controller(&question.plan_id)?
+                    .finish()
+                    .map_err(store_error)?;
+            notify = (!finished).then(|| {
+                (
+                    question.plan_id,
+                    format!(
+                        "The user answered your question {} (\"{}\"): {text}",
+                        question.question_id, question.question
+                    ),
+                )
+            });
         } else if let Some(approval) = store.approval(&p.intervention_id).map_err(store_error)? {
             let InterventionAnswer::Approval { answer } = &p.answer else {
                 return Err(wrong_answer());
@@ -788,7 +1031,7 @@ impl Phase1Api {
         if let Some((plan_id, text)) = notify {
             let controller = self.controller(&plan_id)?;
             let message_id = new_id("message")?;
-            self.spawn_turn(controller, message_id, text);
+            self.spawn_turn(controller, message_id, text, true);
         }
         Ok(result)
     }
@@ -834,6 +1077,12 @@ impl Phase1Api {
                 .is_none()
         {
             return Err(api_error(ApiErrorCode::NotFound, "unknown Plan"));
+        }
+        // 진행 중인 마스터 Turn이 취소 뒤에 새 Task를 만들거나 실행하지 못하게 Plan부터 닫습니다.
+        if tasks.iter().any(|t| !t.status.is_terminal()) {
+            self.controller(&p.plan_id)?
+                .set_status(PlanStatus::Cancelled)
+                .map_err(store_error)?;
         }
         // 부모가 없는 Task부터 취소하면 자식은 취소 전파 규칙을 따릅니다 (§9.4).
         let roots = tasks

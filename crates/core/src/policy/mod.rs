@@ -11,7 +11,7 @@
 mod config;
 mod validator;
 
-pub use config::{ConfigPolicy, DEFAULT_BUDGET_PROFILE, default_budget_profile};
+pub use config::{ConfigPolicy, DEFAULT_BUDGET_PROFILE, PolicyDenial, default_budget_profile};
 
 pub use validator::{
     Caller, PHASE0_EXECUTED_KINDS, PHASE1_EXECUTED_KINDS, validate, validate_phase1,

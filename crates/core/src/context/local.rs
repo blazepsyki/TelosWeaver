@@ -12,14 +12,15 @@ use sha2::{Digest, Sha256};
 use telos_schema::{
     ArtifactHolder, ArtifactKind, ArtifactVersion, ArtifactVersionRef, CapabilityState,
     CapsuleContent, ContextSnapshot, ContractDigests, EnvironmentFacts, InputIssue, InputIssueKind,
-    InstructionSource, ResolvedConfig, RunContext, SelectedMaterial, SessionMode, SourceTrust,
-    StrategyFallback, TaskRecord, args_digest, session_fallback,
+    InstructionSource, ResolvedConfig, ReworkRequest, RunContext, SelectedMaterial, SessionMode,
+    SourceTrust, StrategyFallback, TaskRecord, args_digest, session_fallback,
 };
 
 use super::{ContextBuilder, ContextError};
 use crate::artifact::{ArtifactError, ArtifactStore, NewArtifact, resolve_inputs};
 use crate::config::ConfigService;
 use crate::persistence::Store;
+use crate::scheduler::REWORK_SCOPE;
 
 /// Capsule Artifact의 출력 이름입니다.
 pub const CAPSULE_OUTPUT_NAME: &str = "context-capsule";
@@ -370,6 +371,7 @@ impl Inner {
             git: workspace.baseline.clone(),
             contract,
             resolved_config: resolved,
+            rework: self.rework(task, &run.run_id)?,
             issues,
             assumptions,
             capsule,
@@ -420,10 +422,46 @@ impl Inner {
     }
 
     /// Provider에 줄 문맥 본문입니다. 지침은 지침으로, 입력·Capsule은 지시가 아닌 자료로 구분합니다 (§6.2, §8.3, CTX-04).
+    /// 같은 Task Revision의 앞선 Run 가운데 가장 최근의 재작업 사유입니다. 실행 장애로 다시 시도한 Run도 같은 사유를 받습니다.
+    fn rework(
+        &self,
+        task: &TaskRecord,
+        run_id: &str,
+    ) -> Result<Option<ReworkRequest>, ContextError> {
+        for run in self
+            .store
+            .task_runs(&task.spec.id)
+            .map_err(storage)?
+            .iter()
+            .rev()
+            .filter(|r| r.run_id != run_id && r.task_revision == task.spec.revision)
+        {
+            if let Some(record) = self
+                .store
+                .idempotency(REWORK_SCOPE, &run.run_id)
+                .map_err(storage)?
+            {
+                return serde_json::from_value(serde_json::Value::Object(record.result))
+                    .map(Some)
+                    .map_err(|e| ContextError::Storage {
+                        message: format!("rework request is unreadable: {e}"),
+                    });
+            }
+        }
+        Ok(None)
+    }
+
     fn render(&self, snapshot: &ContextSnapshot) -> String {
         let mut out = String::new();
         if let Some(cwd) = &snapshot.environment.cwd {
             out.push_str(&format!("Working directory: {cwd}\n"));
+        }
+        if let Some(rework) = &snapshot.rework {
+            out.push_str(&format!(
+                "\nThis task was done before and sent back. Your earlier result is still in the working directory if you wrote files there. \
+                 Fix the following, and keep what is already right:\n{}\n",
+                rework.reason
+            ));
         }
         if !snapshot.instructions.is_empty() {
             out.push_str("\nApplicable instructions (follow these files):\n");

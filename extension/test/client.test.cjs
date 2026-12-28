@@ -204,6 +204,56 @@ test("remote errors redact their message and details while preserving error code
   }
 });
 
+test("a denied plan names the setting to fix without echoing server text", async (t) => {
+  const fixture = await server((request, socket) => {
+    replyError(
+      socket,
+      request,
+      "forbidden",
+      "fixture-secret",
+      request.params.details,
+    );
+  });
+  t.after(fixture.close);
+  const client = await CoreClient.connect(fixture.address);
+  t.after(() => client.close());
+  const denied = (details) =>
+    client.request("plans.create", { details }).then(
+      () => assert.fail("must be rejected"),
+      (e) => {
+        assert.equal(e.code, "forbidden");
+        assert.ok(!e.message.includes("fixture-secret"));
+        return e.message;
+      },
+    );
+  assert.match(
+    await denied({
+      kind: "permission",
+      role: "worker",
+      setting: "permissions.workspaceModes",
+      value: "git-worktree",
+    }),
+    /작업 에이전트.*config\.toml.*permissions\.workspaceModes.*"git-worktree"/,
+  );
+  assert.match(
+    await denied({ kind: "permission", setting: "config", value: "" }),
+    /설정을 읽지 못해/,
+  );
+  // 정해진 형태가 아니면 기존 문장입니다.
+  for (const details of [
+    { kind: "permission", role: "worker", setting: "fixture-secret" },
+    { kind: "other", setting: "permissions.providers" },
+  ]) {
+    assert.match(await denied(details), /현재 연결 범위/);
+  }
+  const odd = await denied({
+    kind: "permission",
+    setting: "permissions.providers",
+    value: "fixture-secret with spaces",
+  });
+  assert.match(odd, /필요한 값/);
+});
+
 test("request bounds and unknown response IDs are explicit failures", async (t) => {
   const fixture = await server((request, socket) =>
     reply(socket, { requestId: "wrong" }, {}),
