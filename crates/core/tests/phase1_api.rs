@@ -843,3 +843,313 @@ async fn rn_send_through_the_api_reaches_a_cli_mailbox_once() {
     assert_eq!(down["result"]["available"], false, "{down}");
     a.server.shutdown().await.unwrap();
 }
+
+struct GitServe {
+    /// 끝날 때 임시 폴더를 지웁니다.
+    _dir: support::TempDir,
+    project: std::path::PathBuf,
+    fake: Arc<Fake>,
+    core: Arc<Phase1Core>,
+    server: ApiServer,
+    client: Client,
+}
+
+impl GitServe {
+    fn starts(&self) -> usize {
+        self.fake.starts.load(std::sync::atomic::Ordering::SeqCst)
+    }
+    fn reply(&self, replies: impl IntoIterator<Item = String>) {
+        self.fake.replies.lock().unwrap().extend(replies);
+    }
+}
+
+/// Daemon과 같은 구성(설정에서 만든 Worker 틀, 자동 진행)으로 Git 프로젝트의 Local API를 띄웁니다.
+async fn serve_git(name: &str, settings: &str) -> GitServe {
+    let Core {
+        dir,
+        project,
+        fake,
+        core,
+    } = Core::new(name, true).await;
+    support::write(
+        &telos_core::config::user_config_path(&dir.root.join("host")),
+        settings,
+    );
+    let core = Arc::new(core);
+    let template = telos_core::integration::plan_settings(
+        core.settings.as_ref(),
+        &project,
+        fixtures::PROJECT_ID,
+        HOST,
+    );
+    let api = Arc::new(Phase1Api::new(
+        core.clone(),
+        fixtures::PROJECT_ID.into(),
+        template,
+    ));
+    Phase1Api::start_auto_progress(&api).unwrap();
+    let mut config = ApiServerConfig::new(project.clone());
+    config.state_base = Some(dir.root.join("api-state"));
+    config.runtime_base = Some(dir.root.join("runtime"));
+    let server = ApiServer::start(config, api).await.unwrap();
+    let token = std::fs::read_to_string(server.token_path()).unwrap();
+    let mut client = Client::connect(server.endpoint()).await;
+    client.hello(&token).await;
+    GitServe {
+        _dir: dir,
+        project,
+        fake,
+        core,
+        server,
+        client,
+    }
+}
+
+/// 쓰기 허용 목록 없이 `git-worktree`만 허용한 설정입니다.
+const GIT_SETTINGS: &str = r#"
+[master]
+provider = "codex"
+model = "light"
+role = "master"
+
+[permissions]
+providers = ["codex"]
+hostIds = ["host-a"]
+workspaceModes = ["none", "git-worktree"]
+writableWorkspaceIds = []
+commands = []
+network = false
+masterApprovableActions = []
+
+[providers.codex]
+models = ["light"]
+"#;
+
+fn decision(kind: &str, payload: Value) -> String {
+    format!(
+        "```json\n{}\n```",
+        json!({"kind": kind, "payload": payload, "rationale": "test"})
+    )
+}
+
+/// 사용자 질문이 열릴 때까지 기다립니다.
+async fn question(client: &mut Client, plan_id: &str) -> Value {
+    for _ in 0..200 {
+        let listed = client
+            .call("interventions.list", json!({"planId": plan_id}))
+            .await;
+        if let Some(first) = listed["result"]["interventions"]
+            .as_array()
+            .and_then(|items| items.first())
+        {
+            return first.clone();
+        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let state = client
+        .call("plans.inspect", json!({"planId": plan_id}))
+        .await;
+    panic!("no question was opened: {state}");
+}
+
+async fn create_plan(client: &mut Client, key: &str) -> Value {
+    client
+        .call(
+            "plans.create",
+            json!({"idempotencyKey": key, "goal": "write out.txt", "constraints": []}),
+        )
+        .await
+}
+
+/// 목표 하나로 Task 생성·실행·완료까지 사용자 입력 없이 이어지고, 마지막 질문의 선택으로 Plan이 끝납니다
+/// (SB-29·31·32, §4.2). 거부된 결정은 이유와 함께 마스터에게 돌아갑니다.
+#[tokio::test(flavor = "multi_thread")]
+async fn one_goal_runs_to_completion_in_a_git_project() {
+    let mut c = serve_git("api-auto", GIT_SETTINGS).await;
+    c.reply([
+        "I will think about it.".to_owned(),
+        "copy-task w1 write out.txt hello".to_owned(),
+        decision(
+            "request_run",
+            json!({"taskId": "w1", "taskRevision": 1, "session": {"mode": "fresh"}}),
+        ),
+        decision(
+            "propose_completion",
+            json!({"taskId": "w1", "taskRevision": 1, "runId": "$RUN", "artifacts": [], "summary": "done"}),
+        ),
+        decision(
+            "ask_user",
+            json!({"question": "Finish?", "reason": "all done", "options": [], "relatedTaskIds": []}),
+        ),
+    ]);
+    let created = create_plan(&mut c.client, "auto").await;
+    let plan_id = created["result"]["planId"].as_str().unwrap().to_owned();
+    let asked = question(&mut c.client, &plan_id).await;
+    assert_eq!(asked["summary"], "Finish?", "{asked}");
+    assert_eq!(asked["options"], json!(["계획 완료"]));
+    let inspect = c
+        .client
+        .call("plans.inspect", json!({"planId": plan_id}))
+        .await;
+    assert_eq!(inspect["result"]["pendingInterventions"], 1);
+    assert_eq!(
+        c.core.store.task("w1").unwrap().unwrap().status,
+        TaskStatus::Completed
+    );
+    // Turn 다섯 번과 Worker Run 한 번입니다. 질문이 열린 동안 새 Turn이 없습니다.
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(c.starts(), 6);
+    let retry = &c.fake.plans()[1].prompt;
+    assert!(
+        retry.contains("Core rejected your previous decision"),
+        "{retry}"
+    );
+    // 결과는 격리된 Worktree의 Branch에 고정되고 원본은 그대로입니다. 마스터에게 그 Branch를 알립니다.
+    let last = c.fake.plans().last().unwrap().prompt.clone();
+    assert!(last.contains("\"resultBranch\":\"telos/ws-w1\""), "{last}");
+    assert!(!c.project.join("out.txt").exists());
+    let shown = std::process::Command::new("git")
+        .args(["show", "telos/ws-w1:out.txt"])
+        .current_dir(&c.project)
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8_lossy(&shown.stdout).trim(), "hello");
+
+    let answered = c
+        .client
+        .call(
+            "interventions.answer",
+            json!({"idempotencyKey": "finish", "interventionId": asked["interventionId"],
+                   "answer": {"kind": "choice", "option": "계획 완료"}}),
+        )
+        .await;
+    assert_eq!(answered["result"]["accepted"], true, "{answered}");
+    let core = c.core.clone();
+    let status = || core.store.plan(&plan_id).unwrap().unwrap().value.status;
+    assert_eq!(status(), PlanStatus::Completed);
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    assert_eq!(c.starts(), 6);
+
+    // 끝낸 Plan도 메시지를 보내면 이어지고, 취소하면 Plan이 닫힙니다.
+    c.reply([decision(
+        "ask_user",
+        json!({"question": "What next?", "reason": "r", "options": [], "relatedTaskIds": []}),
+    )]);
+    c.client
+        .call(
+            "plans.message",
+            json!({"idempotencyKey": "more", "planId": plan_id, "text": "one more thing"}),
+        )
+        .await;
+    let asked = question(&mut c.client, &plan_id).await;
+    assert_eq!(asked["summary"], "What next?");
+    assert_eq!(status(), PlanStatus::Active);
+    c.client
+        .call(
+            "plans.cancel",
+            json!({"idempotencyKey": "stop", "planId": plan_id, "reason": "enough"}),
+        )
+        .await;
+    assert_eq!(status(), PlanStatus::Cancelled);
+    c.server.shutdown().await.unwrap();
+}
+
+/// 권한이 없으면 Plan을 만들지 않고, 고칠 설정 항목을 알려 줍니다 (SB-30).
+#[tokio::test(flavor = "multi_thread")]
+async fn plan_creation_names_the_missing_permission() {
+    let master = GIT_SETTINGS.replace("providers = [\"codex\"]", "providers = []");
+    let worker = GIT_SETTINGS.replace("\"none\", \"git-worktree\"", "\"none\"");
+    for (name, settings, role, setting, value) in [
+        (
+            "api-deny-master",
+            master,
+            "master",
+            "permissions.providers",
+            "codex",
+        ),
+        (
+            "api-deny-worker",
+            worker,
+            "worker",
+            "permissions.workspaceModes",
+            "git-worktree",
+        ),
+    ] {
+        let mut c = serve_git(name, &settings).await;
+        let denied = create_plan(&mut c.client, "deny").await;
+        assert_eq!(denied["error"]["code"], "forbidden", "{denied}");
+        assert_eq!(
+            denied["error"]["details"],
+            json!({"kind": "permission", "role": role, "setting": setting, "value": value})
+        );
+        // `Core::new`가 넣은 Plan 하나만 있습니다.
+        assert_eq!(c.core.store.plans().unwrap().len(), 1);
+        assert_eq!(c.starts(), 0);
+        c.server.shutdown().await.unwrap();
+    }
+}
+
+/// 마스터가 계속 진전을 내지 못하면 멈추고 사용자에게 이유를 묻습니다. 답하면 이어집니다.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_stuck_master_stops_and_asks_the_user() {
+    let mut c = serve_git("api-stuck", GIT_SETTINGS).await;
+    let created = create_plan(&mut c.client, "stuck").await;
+    let plan_id = created["result"]["planId"].as_str().unwrap().to_owned();
+    // 답이 비어 있어 결정을 읽지 못하는 Turn이 이어집니다.
+    let asked = question(&mut c.client, &plan_id).await;
+    assert_eq!(asked["options"], json!(["계속"]), "{asked}");
+    assert!(
+        asked["reason"]
+            .as_str()
+            .unwrap()
+            .contains("no JSON decision"),
+        "{asked}"
+    );
+    assert_eq!(c.starts(), 3);
+    c.reply([decision(
+        "ask_user",
+        json!({"question": "Which file?", "reason": "r", "options": [], "relatedTaskIds": []}),
+    )]);
+    c.client
+        .call(
+            "interventions.answer",
+            json!({"idempotencyKey": "go", "interventionId": asked["interventionId"],
+                   "answer": {"kind": "choice", "option": "계속"}}),
+        )
+        .await;
+    let asked = question(&mut c.client, &plan_id).await;
+    assert_eq!(asked["summary"], "Which file?");
+    assert_eq!(c.starts(), 4);
+    c.server.shutdown().await.unwrap();
+}
+
+/// 실행 시간 상한을 넘긴 Worker를 Core가 멈추고, 그 결과로 다음 Turn을 이어 갑니다 (§13.2).
+#[tokio::test(flavor = "multi_thread")]
+async fn a_worker_over_its_time_limit_does_not_hold_the_plan() {
+    let settings = format!(
+        "{GIT_SETTINGS}\n[[budgetProfiles]]\nid = \"default\"\nrunTimeoutSecs = 1\nwaitTimeoutSecs = 60\n\
+         requireExactCost = false\nmasterReserveTasks = 0\n[budgetProfiles.limits]\nproviderConcurrency = 1\n\
+         maxDelegationDepth = 3\nmaxPlanTasks = 32\nexecutionRetryLimit = 0\nreworkLimit = 2\n"
+    );
+    let mut c = serve_git("api-timeout", &settings).await;
+    c.reply([
+        "copy-task w1 hold".to_owned(),
+        decision(
+            "request_run",
+            json!({"taskId": "w1", "taskRevision": 1, "session": {"mode": "fresh"}}),
+        ),
+        decision(
+            "ask_user",
+            json!({"question": "It timed out.", "reason": "r", "options": [], "relatedTaskIds": []}),
+        ),
+    ]);
+    let created = create_plan(&mut c.client, "timeout").await;
+    let plan_id = created["result"]["planId"].as_str().unwrap().to_owned();
+    let asked = question(&mut c.client, &plan_id).await;
+    assert_eq!(asked["summary"], "It timed out.");
+    assert_eq!(
+        c.core.store.task("w1").unwrap().unwrap().status,
+        TaskStatus::Failed
+    );
+    c.server.shutdown().await.unwrap();
+}

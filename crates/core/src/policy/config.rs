@@ -2,7 +2,8 @@
 //! 마스터 결정 검사의 [`TrustedLookup`]을 같은 판단으로 제공합니다.
 //!
 //! - 권한 상한은 설정의 `permissions`(사용자/Host 계층이 준 범위의 누적 교집합, CFG-02)입니다. 주지 않은 권한은 없습니다.
-//! - Run 승인: Provider·Host·Workspace 모드가 상한 안이고, 쓰기 Task는 Workspace ID가 쓰기 허용 목록에 있어야 합니다.
+//! - Run 승인: Provider·Host·Workspace 모드가 상한 안이어야 합니다. `directory` 쓰기 Task는 Workspace ID가 쓰기 허용 목록에
+//!   있어야 하고, `git-worktree`는 Core가 만든 격리 폴더에만 쓰므로 모드 허용으로 충분합니다(OD-46).
 //!   모델 목록을 설정했으면 그 안의 모델만 씁니다. Resume은 같은 Task의 Session만, Native Fork·Capsule은 같은 Plan의
 //!   Session만 씁니다(SB-11). 승인 Revision은 설정 Digest입니다.
 //! - 예산 Profile은 설정의 `budgetProfiles.<ID>`이며, 없으면 `default` 하나를 제품 기본값([`default_budget_profile`])으로 씁니다.
@@ -11,7 +12,7 @@ use std::{path::PathBuf, sync::Arc};
 
 use telos_schema::{
     BudgetProfile, ControlLimits, DelegateTaskInput, PermissionSet, ResolvedConfig, SessionMode,
-    SessionRecord, SessionRequest, TaskSpec,
+    SessionRecord, SessionRequest, TaskSpec, WorkspaceMode,
 };
 
 use super::{LookupDenial, TrustedLookup};
@@ -36,6 +37,26 @@ pub fn default_budget_profile() -> BudgetProfile {
         require_exact_cost: false,
         master_reserve_tasks: 0,
         master_reserve_tokens: None,
+    }
+}
+
+/// 권한 상한에 걸린 설정 항목입니다. 사용자가 고칠 곳을 알 수 있게 항목과 값을 따로 둡니다.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PolicyDenial {
+    /// 고쳐야 할 설정 키(예: `permissions.providers`)
+    pub setting: String,
+    /// 그 키에 없는 값
+    pub value: String,
+    pub message: String,
+}
+
+impl PolicyDenial {
+    fn new(setting: impl Into<String>, value: impl Into<String>, message: String) -> Self {
+        Self {
+            setting: setting.into(),
+            value: value.into(),
+            message,
+        }
     }
 }
 
@@ -83,35 +104,63 @@ impl ConfigPolicy {
             .unwrap_or_else(|| Ok(PermissionSet::default()))
     }
 
+    /// Task를 만들기 전에 이 틀로 실행할 수 있는지 봅니다(`plans.create`의 사전 검사). 설정을 읽지 못하면 거부입니다.
+    pub fn preflight(&self, task: &TaskSpec) -> Result<(), PolicyDenial> {
+        let config = self
+            .config()
+            .map_err(|message| PolicyDenial::new("config", "", message))?;
+        self.check(&config, task)
+    }
+
     /// Task가 권한 상한 안인지 확인합니다. Run 시작과 마스터 결정 검사가 같이 씁니다.
-    fn check(&self, config: &ResolvedConfig, task: &TaskSpec) -> Result<(), String> {
+    fn check(&self, config: &ResolvedConfig, task: &TaskSpec) -> Result<(), PolicyDenial> {
         let permissions: PermissionSet = setting(config, "permissions")
             .map(|v| {
-                serde_json::from_value(v.clone()).map_err(|_| "invalid permissions".to_string())
+                serde_json::from_value(v.clone())
+                    .map_err(|_| PolicyDenial::new("permissions", "", "invalid permissions".into()))
             })
             .unwrap_or_else(|| Ok(PermissionSet::default()))?;
         let provider = &task.agent.provider;
         if !permissions.providers.contains(provider) {
-            return Err(format!("provider {provider} is not permitted"));
+            return Err(PolicyDenial::new(
+                "permissions.providers",
+                provider,
+                format!("provider {provider} is not permitted"),
+            ));
         }
         let host = &task.workspace.host_id;
         if host != &self.host_id || !permissions.host_ids.contains(host) {
-            return Err(format!("host {host} is not permitted"));
-        }
-        if !permissions.workspace_modes.contains(&task.workspace.mode) {
-            return Err(format!(
-                "workspace mode {:?} is not permitted",
-                task.workspace.mode
+            return Err(PolicyDenial::new(
+                "permissions.hostIds",
+                host,
+                format!("host {host} is not permitted"),
             ));
         }
-        if !task.workspace.read_only {
+        let mode = task.workspace.mode;
+        if !permissions.workspace_modes.contains(&mode) {
+            let name = serde_json::to_value(mode)
+                .ok()
+                .and_then(|v| v.as_str().map(str::to_owned))
+                .unwrap_or_default();
+            return Err(PolicyDenial::new(
+                "permissions.workspaceModes",
+                &name,
+                format!("workspace mode {name} is not permitted"),
+            ));
+        }
+        // `git-worktree`는 Core가 상태 디렉터리에 만든 Worktree에만 쓰고 원본은 바꾸지 않습니다 (§10, OD-46).
+        if !task.workspace.read_only && mode != WorkspaceMode::GitWorktree {
             let id = task
                 .workspace
                 .workspace_id
                 .clone()
                 .unwrap_or_else(|| format!("ws-{}", task.id));
             if !permissions.writable_workspace_ids.contains(&id) {
-                return Err(format!("workspace {id} is not writable"));
+                return Err(PolicyDenial::new(
+                    "permissions.writableWorkspaceIds",
+                    &id,
+                    format!("workspace {id} is not writable"),
+                ));
             }
         }
         if let (Some(model), Some(models)) = (
@@ -120,12 +169,17 @@ impl ConfigPolicy {
         ) && !models.is_empty()
             && !models.iter().any(|m| m.as_str() == Some(model.as_str()))
         {
-            return Err(format!("model {model} is not permitted for {provider}"));
+            return Err(PolicyDenial::new(
+                format!("providers.{provider}.models"),
+                model,
+                format!("model {model} is not permitted for {provider}"),
+            ));
         }
         if self.budget(config, &task.budget_profile_id).is_none() {
-            return Err(format!(
-                "budget profile {} is not defined",
-                task.budget_profile_id
+            return Err(PolicyDenial::new(
+                "budgetProfiles",
+                &task.budget_profile_id,
+                format!("budget profile {} is not defined", task.budget_profile_id),
             ));
         }
         Ok(())
@@ -174,7 +228,7 @@ impl SchedulerPolicy for ConfigPolicy {
         source: Option<&SessionRecord>,
     ) -> Result<RunAuthorization, String> {
         let config = self.config()?;
-        self.check(&config, task)?;
+        self.check(&config, task).map_err(|denial| denial.message)?;
         if let Some(source) = source {
             if source.provider != task.agent.provider && session.mode != SessionMode::Capsule {
                 return Err("the source session belongs to another provider".into());
@@ -208,6 +262,7 @@ impl SchedulerPolicy for ConfigPolicy {
 impl TrustedLookup for ConfigPolicy {
     fn check_task(&self, task: &TaskSpec) -> Result<(), LookupDenial> {
         let config = self.config().map_err(LookupDenial::Unavailable)?;
-        self.check(&config, task).map_err(LookupDenial::Denied)
+        self.check(&config, task)
+            .map_err(|denial| LookupDenial::Denied(denial.message))
     }
 }

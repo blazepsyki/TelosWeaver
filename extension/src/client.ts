@@ -84,6 +84,40 @@ function apiErrorMessage(code: ApiErrorCode | string): string {
   }
 }
 
+/**
+ * `plans.create`의 권한 거부 사유입니다 (Spec §17, SB-30). Core의 문장은 그대로 보여 주지 않고(SAFE-04),
+ * 정해진 설정 항목과 짧은 식별자만 확인해 안내 문장을 만듭니다.
+ */
+function permissionMessage(details: unknown): string | undefined {
+  if (
+    !record(details) ||
+    details.kind !== "permission" ||
+    typeof details.setting !== "string"
+  ) {
+    return undefined;
+  }
+  const file =
+    process.platform === "win32"
+      ? "%APPDATA%\\telos-weaver\\config.toml"
+      : "~/.config/telos-weaver/config.toml";
+  if (details.setting === "config" || details.setting === "permissions") {
+    return `TelosWeaver 설정을 읽지 못해 Plan을 만들지 않았습니다. 설정 파일(${file}, 프로젝트의 .telos-weaver/config.toml)을 확인해 주세요.`;
+  }
+  if (
+    !/^(permissions\.(providers|hostIds|workspaceModes|writableWorkspaceIds)|providers\.[\w-]{1,32}\.models|budgetProfiles)$/.test(
+      details.setting,
+    )
+  ) {
+    return undefined;
+  }
+  const role = details.role === "worker" ? "작업 에이전트" : "마스터";
+  const value =
+    typeof details.value === "string" && /^[\w.:-]{1,64}$/.test(details.value)
+      ? ` "${details.value}"`
+      : " 필요한 값";
+  return `${role}를 실행할 권한이 없어 Plan을 만들지 않았습니다. 설정 파일(${file})의 ${details.setting}에${value} 항목을 추가해 주세요. 프로젝트 설정에서 권한을 좁혔다면 그 설정도 확인해 주세요.`;
+}
+
 export function helloResult(value: unknown): HelloResult {
   if (
     !record(value) ||
@@ -641,7 +675,8 @@ export class CoreClient extends EventEmitter {
         pending.reject(
           new ConnectionError(
             response.error.code,
-            apiErrorMessage(response.error.code),
+            permissionMessage(response.error.details) ??
+              apiErrorMessage(response.error.code),
           ),
         );
       } else {

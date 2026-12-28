@@ -143,6 +143,16 @@ export function activate(context: vscode.ExtensionContext) {
 
   planStore.on("change", () => tree.refresh());
   planStore.on("control", (line: string) => log(line));
+  planStore.on("question", (planId: string, line: string) => {
+    void vscode.window.showInformationMessage(line, "답하기").then((choice) => {
+      if (choice === "답하기") {
+        void vscode.commands.executeCommand(
+          "telosWeaver.listInterventions",
+          planId,
+        );
+      }
+    });
+  });
 
   let lastStatus: string | undefined;
   connection.on("state", (state) => {

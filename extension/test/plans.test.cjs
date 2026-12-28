@@ -215,6 +215,39 @@ test("PlanStore inspects, subscribes from returned cursor, updates Tasks/Runs li
   assert.equal(snap.runs.get("run-1").status, "Succeeded");
   assert.match(controls[0], /마스터 Turn 종료.*msg-1.*run-m1.*Succeeded/);
   assert.match(controls[1], /마스터 Turn 실패.*msg-2.*provider unavailable/);
+
+  // 열린 질문은 개수에 바로 반영하고 알립니다. 마지막 마스터 Turn 표시는 그대로입니다.
+  const questions = [];
+  store.on("question", (planId, line) => questions.push([planId, line]));
+  const pending = snap.pendingInterventions;
+  const control = (sequence, payload) =>
+    notify(activeSocket, "journal.entry", {
+      subscriptionId: "sub-plan-1",
+      entry: {
+        sequence,
+        recordedAt: "2026-12-27T00:03:00Z",
+        scope: { planId: "plan-1" },
+        kind: "control",
+        entityVersion: 0,
+        payload,
+      },
+    });
+  control(15, {
+    event: "user-question-opened",
+    questionId: "plan-1-q1",
+    question: "끝낼까요?",
+  });
+  await waitFor(() => controls.length === 3);
+  assert.equal(store.getPlan("plan-1").pendingInterventions, pending + 1);
+  assert.equal(questions[0][0], "plan-1");
+  assert.match(questions[0][1], /끝낼까요/);
+  assert.equal(
+    store.getPlan("plan-1").lastMasterTurn.event,
+    "master-turn-failed",
+  );
+  control(16, { event: "user-question-answered", questionId: "plan-1-q1" });
+  await waitFor(() => controls.length === 4);
+  assert.equal(store.getPlan("plan-1").pendingInterventions, pending);
   store.clearLive();
   assert.equal(store.allPlans().length, 0);
   // Persisted IDs survive clearLive() for reload/reconnect (UI-07)

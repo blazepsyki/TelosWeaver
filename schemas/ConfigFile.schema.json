@@ -234,7 +234,7 @@
           }
         },
         "writableWorkspaceIds": {
-          "description": "쓰기를 허용하는 Workspace ID. 없으면 읽기 전용입니다.",
+          "description": "쓰기를 허용하는 `directory` Workspace ID. 없으면 읽기 전용입니다.\n`git-worktree`는 Core가 만든 격리 폴더에만 쓰므로 `workspaceModes`의 허용으로 정합니다.",
           "type": "array",
           "items": {
             "type": "string"

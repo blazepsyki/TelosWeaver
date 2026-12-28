@@ -25,7 +25,7 @@ use crate::{
     artifact::ArtifactStore,
     execution::{HostExecutor, assistant_text, new_id},
     persistence::{StateWrite, Store, WriteBatch},
-    policy::{Caller, ConfigPolicy, TrustedLookup, validate_phase1},
+    policy::{Caller, ConfigPolicy, PolicyDenial, TrustedLookup, validate_phase1},
     scheduler::{Actor, RunAdmission, RunReport, Scheduler, SchedulerError},
     validation::Validator,
 };
@@ -81,8 +81,8 @@ fn clip(text: &str, max: usize) -> String {
 
 pub struct PlanController {
     plan_id: String,
-    store: Arc<dyn Store>,
-    scheduler: Arc<dyn Scheduler>,
+    pub(super) store: Arc<dyn Store>,
+    pub(super) scheduler: Arc<dyn Scheduler>,
     host: HostExecutor,
     policy: Arc<ConfigPolicy>,
     validator: Option<Arc<dyn Validator>>,
@@ -93,6 +93,12 @@ pub struct PlanController {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PlanError {
     NotFound(String),
+    /// 지금 권한 설정으로는 마스터나 Worker를 실행할 수 없음
+    NotPermitted {
+        /// `master` 또는 `worker`
+        role: &'static str,
+        denial: PolicyDenial,
+    },
     Store(String),
     Scheduler(String),
     Turn(String),
@@ -112,6 +118,7 @@ impl PlanController {
     }
 
     /// Plan과 제어용 Task를 만듭니다. 같은 Plan ID가 이미 있으면 그대로 엽니다.
+    /// 마스터나 Worker 틀이 지금 권한 상한을 넘으면 아무것도 만들지 않고 `NotPermitted`입니다 (SB-30).
     pub async fn create(
         deps: PlanDeps,
         settings: PlanSettings,
@@ -128,8 +135,9 @@ impl PlanController {
         {
             return Ok(controller);
         }
-        let now = crate::integration::timestamp();
         let master_id = Self::master_task_id(plan_id);
+        controller.check_permissions(&master_id, goal)?;
+        let now = crate::integration::timestamp();
         let plan = Plan {
             id: plan_id.to_owned(),
             project_id: controller.settings.project_id.clone(),
@@ -175,7 +183,26 @@ impl PlanController {
         Ok(controller)
     }
 
-    fn new(deps: PlanDeps, settings: PlanSettings, plan_id: &str) -> Self {
+    /// 이 Plan의 마스터와 Worker가 실행될 수 있는지 봅니다. Worker 틀은 실제 Task ID가 없으므로,
+    /// Task ID로 정해지는 `directory` 쓰기 Workspace는 Task를 만들 때 검사합니다.
+    fn check_permissions(&self, master_id: &str, goal: &str) -> Result<(), PlanError> {
+        let denied = |role| move |denial| PlanError::NotPermitted { role, denial };
+        self.policy
+            .preflight(&self.master_spec(master_id, goal))
+            .map_err(denied("master"))?;
+        let mut worker = self.settings.worker_template.clone();
+        if worker.workspace.mode == WorkspaceMode::Directory
+            && worker.workspace.workspace_id.is_none()
+        {
+            worker.workspace.read_only = true;
+        }
+        self.policy.preflight(&worker).map_err(denied("worker"))
+    }
+
+    fn new(deps: PlanDeps, mut settings: PlanSettings, plan_id: &str) -> Self {
+        // 마스터는 이 틀을 그대로 복사해 Task를 냅니다. 다른 Plan ID가 들어 있으면 결정이 모두 거부됩니다 (SB-29).
+        settings.worker_template.plan_id = plan_id.to_owned();
+        settings.worker_template.project_id = settings.project_id.clone();
         Self {
             plan_id: plan_id.to_owned(),
             store: deps.store,
@@ -221,7 +248,7 @@ impl PlanController {
         task
     }
 
-    fn plan(&self) -> Result<(Plan, u64), PlanError> {
+    pub(super) fn plan(&self) -> Result<(Plan, u64), PlanError> {
         let plan = self
             .store
             .plan(&self.plan_id)
@@ -231,7 +258,7 @@ impl PlanController {
     }
 
     /// 마스터를 뺀 Plan의 Task입니다.
-    fn worker_tasks(&self) -> Result<Vec<telos_schema::TaskRecord>, PlanError> {
+    pub(super) fn worker_tasks(&self) -> Result<Vec<telos_schema::TaskRecord>, PlanError> {
         let master = Self::master_task_id(&self.plan_id);
         Ok(self
             .store
@@ -272,6 +299,17 @@ impl PlanController {
                 "run": run,
                 "outputs": outputs,
             });
+            // 쓰기 결과는 원본이 아니라 이 Branch에 고정됩니다 (§10). 사용자에게 결과 위치를 알릴 때 씁니다.
+            if let Some(branch) = self
+                .store
+                .task_workspaces(&t.spec.id)
+                .map_err(store_error)?
+                .into_iter()
+                .rev()
+                .find_map(|w| w.branch)
+            {
+                entry["resultBranch"] = json!(branch);
+            }
             if let Some(report) = self.worker_report(&versions) {
                 entry["workerReport"] = report;
             }
@@ -710,6 +748,11 @@ impl PlanController {
                 }])
             }
             DecisionPayload::AskUser(p) => {
+                let p = self.with_finish_option(p).map_err(|e| DecisionRejection {
+                    code: RejectionCode::PolicyUnavailable,
+                    message: format!("{e:?}"),
+                    field: None,
+                })?;
                 let question = super::questions::open(
                     self.store.as_ref(),
                     &self.plan_id,

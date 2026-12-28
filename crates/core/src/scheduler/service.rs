@@ -2085,6 +2085,11 @@ impl Scheduler for TaskScheduler {
         Ok(())
     }
 
+    async fn queued_tasks(&self) -> Result<Vec<String>> {
+        let queue = self.gate.lock().await;
+        Ok(queue.iter().map(|queued| queued.task_id.clone()).collect())
+    }
+
     async fn enforce_deadlines(&self) -> Result<DeadlineReport> {
         let _gate = self.gate.lock().await;
         let store = self.store.as_ref();

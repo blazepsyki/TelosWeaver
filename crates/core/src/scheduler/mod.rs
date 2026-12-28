@@ -276,6 +276,9 @@ pub trait Scheduler: Send + Sync {
     /// HOST의 Run 종료·중단 보고입니다. 이미 끝난 Run의 보고와 이전 Run의 늦은 보고는 Task를 바꾸지 않습니다 (§9.5).
     async fn on_run_finished(&self, report: RunReport) -> Result<(), SchedulerError>;
 
+    /// 실행 자리를 기다리는 Task입니다. 대기열은 메모리에만 있으므로 저장소로는 알 수 없습니다.
+    async fn queued_tasks(&self) -> Result<Vec<String>, SchedulerError>;
+
     /// 실행 시간·대기 기한을 넘긴 항목을 처리합니다. Core가 주기적으로 부릅니다 (§13.2, TASK-06).
     async fn enforce_deadlines(&self) -> Result<DeadlineReport, SchedulerError>;
 

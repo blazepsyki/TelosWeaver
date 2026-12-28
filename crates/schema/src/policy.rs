@@ -16,7 +16,8 @@ pub struct PermissionSet {
     pub providers: Vec<String>,
     pub host_ids: Vec<String>,
     pub workspace_modes: Vec<WorkspaceMode>,
-    /// 쓰기를 허용하는 Workspace ID. 없으면 읽기 전용입니다.
+    /// 쓰기를 허용하는 `directory` Workspace ID. 없으면 읽기 전용입니다.
+    /// `git-worktree`는 Core가 만든 격리 폴더에만 쓰므로 `workspaceModes`의 허용으로 정합니다.
     pub writable_workspace_ids: Vec<String>,
     /// 실행해도 되는 검증 명령 이름 (H0 D8)
     pub commands: Vec<String>,
