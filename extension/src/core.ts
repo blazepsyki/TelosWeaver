@@ -1,6 +1,7 @@
 // Explicit Core startup and detached lifetime (Spec §3.3, §17; PH1-EXT, OPS-01).
 import { EventEmitter } from "node:events";
 import { execFile, spawn } from "node:child_process";
+import { readFileSync } from "node:fs";
 import { open, realpath, stat } from "node:fs/promises";
 import * as path from "node:path";
 import { promisify } from "node:util";
@@ -14,6 +15,18 @@ import { locations, Locations } from "./locations";
 import type { HelloResult } from "./generated/ApiHelloResult";
 import type { HealthResult } from "./generated/ApiHealthResult";
 import type { HelloParams } from "./generated/ApiHelloParams";
+
+/** `core.hello`에 보내는 확장 버전. 빌드 결과(`dist/`) 옆의 `package.json`에서 읽습니다. */
+const EXTENSION_VERSION: string = (() => {
+  try {
+    const pkg = JSON.parse(
+      readFileSync(path.join(__dirname, "..", "package.json"), "utf8"),
+    ) as { version?: unknown };
+    return typeof pkg.version === "string" ? pkg.version : "0.0.0";
+  } catch {
+    return "0.0.0";
+  }
+})();
 
 export interface CoreOptions {
   executable: string;
@@ -207,7 +220,7 @@ export class CoreConnection extends EventEmitter {
     try {
       const params: HelloParams = {
         clientName: "telos-weaver-extension",
-        clientVersion: "0.0.0",
+        clientVersion: EXTENSION_VERSION,
         token,
       };
       const hello = helloResult(await client.request("core.hello", params));
