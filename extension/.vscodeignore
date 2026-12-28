@@ -1,0 +1,10 @@
+# .vsix에는 빌드 결과(dist)와 package.json·README만 넣습니다(OD-45).
+src/**
+test/**
+scripts/**
+node_modules/**
+.vscode/**
+tsconfig.json
+*.vsix
+**/*.map
+dist/test/**

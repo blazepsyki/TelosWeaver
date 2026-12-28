@@ -1,0 +1,144 @@
+# 배포물 빌드와 Draft Release (OD-45, 절차는 docs/RELEASE.md).
+# - 태그 vX.Y.Z를 push하면 버전 확인 → Windows·Linux 바이너리와 확장 .vsix 빌드 → Draft Release 생성.
+# - 수동 실행(workflow_dispatch)은 버전 확인과 Release 생성 없이 배포물만 Artifact로 남깁니다(사전 점검용).
+name: Release
+
+on:
+  push:
+    tags: ['v*.*.*']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  # 로컬(Windows·Psyki-NAS)과 같은 버전. 올릴 때는 두 Host에서도 fmt·clippy·시험을 다시 통과시킵니다(OD-45).
+  RUST_TOOLCHAIN: "1.100.0"
+
+jobs:
+  version:
+    name: Version
+    runs-on: ubuntu-24.04
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v7
+      - id: v
+        name: Check tag against Core and extension versions
+        run: |
+          core=$(python3 -c "import tomllib;print(tomllib.load(open('Cargo.toml','rb'))['workspace']['package']['version'])")
+          ext=$(python3 -c "import json;print(json.load(open('extension/package.json'))['version'])")
+          if [ "${GITHUB_REF_TYPE}" = "tag" ]; then
+            tag="${GITHUB_REF_NAME#v}"
+            if [ "$core" != "$tag" ] || [ "$ext" != "$tag" ]; then
+              echo "::error::tag ${GITHUB_REF_NAME} does not match Cargo.toml ($core) and extension/package.json ($ext)"
+              exit 1
+            fi
+            echo "version=$tag" >> "$GITHUB_OUTPUT"
+          else
+            echo "version=${core}-dev.${GITHUB_SHA::7}" >> "$GITHUB_OUTPUT"
+          fi
+          echo "core=$core extension=$ext"
+
+  binaries:
+    name: Binaries (${{ matrix.name }})
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: windows-x64
+            os: windows-latest
+            exe: .exe
+          - name: linux-x64
+            os: ubuntu-24.04
+            exe: ''
+    runs-on: ${{ matrix.os }}
+    env:
+      PKG: telos-weaver-${{ needs.version.outputs.version }}-${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v7
+      - name: Toolchain
+        shell: bash
+        run: |
+          rustup toolchain install "$RUST_TOOLCHAIN" --profile minimal --component rustfmt,clippy
+          rustup default "$RUST_TOOLCHAIN"
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            rn-fork -> target
+      - name: Build Core
+        run: cargo build --release --locked -p telos-core
+      - name: Build RN Fork
+        working-directory: rn-fork
+        run: cargo build --release --locked
+      - name: Stage
+        shell: bash
+        run: |
+          mkdir -p "dist/$PKG/rn-fork"
+          cp "target/release/telos-weaver${{ matrix.exe }}" "rn-fork/target/release/telos-rn${{ matrix.exe }}" "dist/$PKG/"
+          cp LICENSE-MIT LICENSE-APACHE README.md "dist/$PKG/"
+          cp rn-fork/LICENSE-MIT rn-fork/LICENSE-APACHE rn-fork/NOTICE rn-fork/TELOSWEAVER.md "dist/$PKG/rn-fork/"
+      - name: Archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path "dist/$env:PKG" -DestinationPath "dist/$env:PKG.zip"
+      - name: Archive (Linux)
+        if: runner.os == 'Linux'
+        run: tar -C dist -czf "dist/$PKG.tar.gz" "$PKG"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ env.PKG }}
+          path: |
+            dist/*.zip
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  vsix:
+    name: Extension (.vsix)
+    needs: version
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: extension
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-node@v7
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: extension/package-lock.json
+      - run: npm ci
+      - run: npm run build
+      - name: Package
+        run: npx --yes @vscode/vsce@4.1.1 package --skip-license --no-dependencies -o "telos-weaver-${{ needs.version.outputs.version }}.vsix"
+      - uses: actions/upload-artifact@v7
+        with:
+          name: telos-weaver-${{ needs.version.outputs.version }}-vsix
+          path: extension/*.vsix
+          if-no-files-found: error
+
+  release:
+    name: Draft Release
+    if: github.ref_type == 'tag'
+    needs: [version, binaries, vsix]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          path: out
+          merge-multiple: true
+      - name: Checksums
+        working-directory: out
+        run: sha256sum * > SHA256SUMS.txt && cat SHA256SUMS.txt
+      - name: Create draft release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" out/* \
+            --repo "${GITHUB_REPOSITORY}" --draft --verify-tag \
+            --title "TelosWeaver ${GITHUB_REF_NAME}" --generate-notes
