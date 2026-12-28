@@ -1,9 +1,9 @@
 # TelosWeaver — 범용 멀티 에이전트 오케스트레이터 설계 및 기능 명세 (v1.5)
 
 > **프로젝트명:** TelosWeaver (`telos-weaver`)  
-> **문서 버전:** 1.5 (개정 1.5.29)  
+> **문서 버전:** 1.5 (개정 1.5.30)  
 > **작성일:** 2026-10-23  
-> **수정일:** 2026-12-27  
+> **수정일:** 2026-12-28  
 > **문서 유형:** 제품 범위·아키텍처·실행 계약·기능 요구사항·개발 및 검증 계획  
 > **상태:** 구현 기준 설계안. 사용자 확정 결정과 이를 구체화한 설계를 포함하며 구현 완료를 뜻하지 않습니다.  
 > **초기 UI:** VS Code Extension  
@@ -62,6 +62,7 @@
 | v1.5.27 | 2026-12-27 | `rn.send`의 Artifact 참조(COMM-10 P0): 선택 필드 `artifacts`(16개까지), Core가 보내기 전에 이 프로젝트의 Version인지 확인, 참조는 멱등 Digest에 포함, RN은 참조만 저장·전달하고 수신 메시지와 CLI 메일함에 표시, 메시지는 Artifact 보유자가 아님(§12.2) |
 | v1.5.28 | 2026-12-27 | Phase 1 Daemon이 Host 설정 `providers.<id>.vscodeListing`을 Adapter에 전달. Linux Remote SSH에서 Antigravity 인증은 CLI 기본 데이터 폴더에만 있으므로 `hidden`을 권장(§7.6, OD-42) |
 | v1.5.29 | 2026-12-27 | Antigravity 1.6.4의 헤드리스 대화는 확장 목록에서 빠지므로 Agy `listed`는 기록·조회까지만 보장(§7.6, OD-44) |
+| v1.5.30 | 2026-12-28 | 파일 소유자 확인에 토큰의 기본 소유자를 허용(§3.3): Windows에서 관리자 권한으로 실행하면 새 파일의 소유자가 Administrators가 됨. RN Fork의 전용 RPC도 같음. 보류하던 CI를 도입하고 배포 절차를 정함(§19.6.6 P1-6, §19.6.7, OD-45). 실제 `serve` 경로에서 찾은 미충족 사항 기록(§19.6.7, SB-29~31) |
 
 ## 목차
 
@@ -198,6 +199,7 @@ Task DAG, 모델 선택, 검증 성공 판정, 사용자 권한과 최종 Task �
 - 프로젝트별 Core 인스턴스는 하나의 Scheduler 소유권을 가집니다. 여러 VS Code 창은 같은 인스턴스에 접속합니다.
 - Core는 Extension Host와 분리된 프로세스입니다. 시작·연결·상태 확인·명시적 종료를 지원합니다.
 - 로컬 API·Named Pipe/Unix Socket에는 사용자·프로젝트 범위의 접근 제어를 적용합니다. Webview가 RN이나 Provider에 직접 접속하지 않습니다.
+- 토큰·자격 파일과 상태 폴더는 현재 사용자 전용 권한으로 바꾸기 전에 소유자를 확인합니다. Windows에서는 소유자가 현재 사용자이거나 현재 프로세스 토큰의 기본 소유자일 때만 받아들이고 나머지는 거부합니다(v1.5.30). 관리자 권한으로 실행하면 기본 소유자가 Administrators 그룹이므로, 이때는 같은 PC의 다른 관리자가 만든 항목을 구분하지 못합니다. 접근 권한은 어느 경우든 현재 사용자에게만 줍니다.
 - 새 구현의 실행 파일·상태 디렉터리·서비스 식별자는 `telos-weaver`로 구분합니다. 기존 harness 파일과 상태를 자동 변환하거나 덮어쓰지 않습니다.
 
 저장소 구조는 §3.4의 구성 단위를 따릅니다. 서비스 등록 방식은 구현 상세 설계에서 정하되, Core·Extension·RN Client·Provider Adapter·공통 Schema의 의존 방향을 분리합니다.
@@ -1726,9 +1728,15 @@ INTEGRATION은 H0에서 §18의 각 P0 요구사항·혼합 항목의 P0 부분�
 | P1-3 진행 중 조정 검토 | CONTRACT·CODEX·CLAUDE·AGY(SB-06), MASTER·SCHED | Run당 Turn 하나라는 §7.3 계약 아래 판정·근거 기록. 같은 Turn 조정 수단이 없으면 Resume Run 등 명시적 대안. 다중 Turn Run 도입을 이 계획만으로 승인하지 않음 |
 | P1-4 미검증 확장 | CODEX: SB-08·09, HOST: SB-13·18, 세 Provider·EXT·INTEGRATION: SB-16·17 | 환경·버전별 실행 결과 또는 미검증 사유·재확인 조건 기록. 필수 P0 경로 미검증은 H3 보류, 선택 기능은 지원으로 표시하지 않고 백로그 유지 |
 | P1-5 Windows 정상 종료 | HOST(SB-12), 세 Provider·INTEGRATION 회귀 | 정상 종료 수단의 적용 가능성·유예·강제 종료·자식 회수 결과를 구분. 지원 불가 시 SB-12에 제한과 근거 유지 |
-| P1-6 CI | INTEGRATION | 현재 사용자 결정인 CI 보류 유지. 수동 공통 검사와 환경 증거는 계속 필수, 도입 여부 변경은 별도 결정 기록 |
+| P1-6 CI | INTEGRATION | 2026-12-28 사용자 요청으로 도입(OD-45, §19.6.7). 실제 Provider·RN·Extension Host 시험과 환경 증거는 CI에 넣지 않으며 계속 직접 실행해 기록 |
 
 이월 검토는 모든 미지원·미검증 기능의 지원 전환을 보장하지 않습니다. 지원 백로그의 상태 변경은 실제 근거를 통합 담당이 반영하며, P0 밖 기능(SB-05·14·15·19 등)의 미해소를 이유로 Phase 1 범위를 임의로 늘리지 않습니다.
+
+#### 19.6.7 CI·배포와 실사용 경로 확인 (v1.5.30)
+
+- **CI:** `master` push와 Pull Request 때 Windows·Linux에서 형식 검사, clippy(경고를 오류로 처리), Workspace·RN Fork 시험, 확장 단위 시험을 돌립니다. Cargo의 검사·시험·빌드 명령은 `--locked`를 쓰므로 버전을 바꾸면 루트와 `rn-fork`의 Lockfile을 함께 갱신합니다.
+- **배포:** Core Workspace와 확장은 같은 버전을 쓰고 RN Fork는 원본 버전을 따릅니다. 태그 `vX.Y.Z`를 push하면 버전 일치를 확인하고 Windows·Linux 바이너리, `.vsix`, SHA-256 목록을 Draft Release로 올립니다. 공개는 사용자가 확인한 뒤 합니다. 코드 서명과 Marketplace 게시는 하지 않습니다. 절차는 [RELEASE.md](RELEASE.md)에 있습니다.
+- **실사용 경로의 미충족 사항:** Core를 시험 코드에서 조립한 E2E는 통과했지만, 실제 `telos-weaver serve`에서는 마스터에게 주는 Task 틀의 `planId`가 실제 Plan과 달라 Worker 위임이 거부됩니다(SB-29). 권한 설정이 없을 때 거부 이유가 Plan 조회에 드러나지 않고(SB-30), 실행 중 정해지는 Workspace ID의 쓰기를 미리 허용할 수 없습니다(SB-31). H3 전에 고치고 `serve`와 Local API를 거치는 E2E로 확인합니다. SB-31은 §13.1의 권한 상한 의미를 바꿀 수 있으므로 방식을 먼저 정합니다.
 
 ## 20. PoC 및 제품 수용 시나리오
 

@@ -12,6 +12,8 @@
 | Windows | 448개 통과, 실패 0개, 무시 69개 | `rn-fork` 208개, 실제 `telos-rn` 시험(`client` 11개, `phase1_api` RN 2개, `phase0_rn` 2개), clippy, fmt 통과 |
 | Linux(Psyki-NAS) | 448개 통과, 실패 0개, 무시 71개 | `rn-fork` 216개, `host_linux --ignored`(RN 있음·없음 두 번), 실제 `telos-rn` 시험(`client` 11개, `phase1_api` RN 2개, `phase0_rn` 재시작 1개), `phase1_h2` 3회, clippy, fmt 통과 |
 
+2026-12-28 추가: `master` `fb821a2`에서 GitHub Actions CI가 통과했습니다(Windows·Ubuntu, Core Workspace·RN Fork·확장 단위 시험, [실행](https://github.com/blazepsyki/TelosWeaver/actions/runs/52203536535)). 로컬 Windows는 Workspace 451개, RN Fork 211개 통과입니다. CI에서 관리자 권한 실행 때 파일 소유자 확인이 실패하는 결함을 찾아 Core와 RN Fork에서 고쳤습니다.
+
 무시된 시험은 실제 Provider·`telos-rn`이 필요한 `#[ignore]` 시험입니다. 그중 이번에 실제로 돌린 것은 아래 2절에 있는 것뿐입니다.
 
 ## 2. 실제 Provider P0 E2E
@@ -43,6 +45,8 @@
 "충족(W)" 표기는 없앴습니다. 필수 환경이 W뿐이거나 필수 수준이 C·I뿐인데도 "충족(W)"로 적은 행이 있어 기준을 바로잡았습니다(대조표 머리말).
 
 ## 4. H3 통과 전에 남은 것
+
+**먼저 고칠 것(2026-12-28 발견):** 실제 `telos-weaver serve`를 확장의 Client 코드로 연결해 Plan을 만들어 보니 Worker 위임이 되지 않았습니다. 원인은 [지원 백로그](../../../SUPPORT_BACKLOG.md) SB-29(Task 틀의 `planId`), SB-30(권한 설정이 없을 때 이유 미표시), SB-31(쓰기 Workspace 허용 방식)입니다. 2절의 E2E는 Core를 시험 코드에서 조립하고 Task 틀과 권한을 지정했으므로 이 경로를 확인하지 못했습니다. 3절의 집계는 각 행에 적힌 시험 기준이라 바꾸지 않았지만, 고친 뒤 `serve`를 거치는 E2E를 추가하고 관련 행을 다시 확인해야 합니다. 아래 3번의 화면 확인도 그 뒤에 할 수 있습니다.
 
 1. **PH1-RN 남은 연결**: RN Fork·Client·Core API(`rn.status`·`rn.send`)·Daemon 연결은 끝났습니다(W·L). 확장의 RN 상태·사유·버전 표시와 `telos.rnSend`의 접수·Receipt 분리 표시도 구현했습니다(`a85a605`, 단위 W·L·Extension Host W). 실제 화면 확인만 남았습니다(COMM-05·08, UI-10). RN 설치·제거는 독립 도구 `telos-rn setup`이 맡고 Core에 설치 명령을 두지 않기로 했습니다(OD-40, CFG-03·E2E-09 충족). 실제 사용자 설정 설치(RN-01)도 W·L에서 끝났습니다(OD-43, [PH1-RN §9](../PH1-RN/README.md)).
 2. **Linux 실제 Provider E2E**: 끝났습니다. Antigravity는 Linux 실환경 13/13과 E2E-01(Codex 마스터·초안, Agy 검토·요약)이 통과했습니다. Remote SSH에서는 Agy를 `hidden`으로 써야 인증되며, Psyki-NAS Host 설정에 넣었습니다(OD-42). Claude는 사용자가 NAS에서 다시 로그인한 뒤 실환경 17/17(CLI 2.1.358)과 Phase 1 E2E 3개(e2e01·coding·e2e14, 마스터·Worker Claude `haiku`, 검토 Agy `hidden`, 127.75초)가 통과했습니다. Linux 승인 경로 증거를 추가했습니다(`edce791`).

@@ -27,5 +27,7 @@
 
 ## 명령
 
-- `cargo test --workspace`, `cargo clippy --workspace --all-targets`, `cargo fmt --all`
+- `cargo test --workspace`, `cargo clippy --workspace --all-targets -- -D warnings`, `cargo fmt --all`
+- `rn-fork/`는 별도 Workspace입니다. `cd rn-fork && cargo test --locked`를 따로 돌립니다.
+- `telos-schema`의 버전이나 의존성을 바꾸면 루트와 `rn-fork`의 `Cargo.lock`을 함께 갱신합니다. CI가 `--locked`로 검사합니다([배포 절차](docs/RELEASE.md)).
 - `cd extension && npm run build`
