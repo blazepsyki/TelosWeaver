@@ -62,24 +62,27 @@ mod windows {
         Ok(s)
     }
 
-    pub(super) fn current_sid() -> io::Result<String> {
+    /// One SID of this process's token: `TokenUser`'s user or `TokenOwner`'s default owner. Both structs start with the SID pointer.
+    fn token_sid(class: TOKEN_INFORMATION_CLASS) -> io::Result<String> {
         let mut raw = ptr::null_mut();
         if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) } == 0 {
             return Err(io::Error::last_os_error());
         }
         let token = unsafe { OwnedHandle::from_raw_handle(raw) };
         let mut size = 0;
-        unsafe { GetTokenInformation(token.as_raw_handle(), TokenUser, ptr::null_mut(), 0, &mut size) };
+        unsafe { GetTokenInformation(token.as_raw_handle(), class, ptr::null_mut(), 0, &mut size) };
         if size == 0 {
             return Err(io::Error::last_os_error());
         }
         let mut buf = vec![0_usize; (size as usize).div_ceil(size_of::<usize>())];
-        if unsafe { GetTokenInformation(token.as_raw_handle(), TokenUser, buf.as_mut_ptr().cast(), size, &mut size) }
-            == 0
-        {
+        if unsafe { GetTokenInformation(token.as_raw_handle(), class, buf.as_mut_ptr().cast(), size, &mut size) } == 0 {
             return Err(io::Error::last_os_error());
         }
-        unsafe { sid_string((*(buf.as_ptr().cast::<TOKEN_USER>())).User.Sid) }
+        unsafe { sid_string(*buf.as_ptr().cast::<PSID>()) }
+    }
+
+    pub(super) fn current_sid() -> io::Result<String> {
+        token_sid(TokenUser)
     }
 
     /// `D:P(A;;GA;;;<this user>)`: a protected DACL with one entry.
@@ -133,7 +136,10 @@ mod windows {
         }
         let owner_id = unsafe { sid_string(owner) };
         unsafe { LocalFree(sd) };
-        if owner_id? != current_sid()? {
+        // Run elevated, a new file's owner is the token's default owner (Administrators), not the user.
+        // This process made it, so take it; a file another user made first is still refused.
+        let owner_id = owner_id?;
+        if owner_id != current_sid()? && owner_id != token_sid(TokenOwner)? {
             return Err(io::Error::other("the file belongs to another user"));
         }
         let d = Descriptor::user_only()?;

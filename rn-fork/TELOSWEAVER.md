@@ -72,6 +72,7 @@ checks so removed paths are not reintroduced. Full upstream merges and the upstr
 | 31 | PH1-RN | 명시적으로 실행한 `setup`은 에이전트별로 충돌을 검사하고 RN 상태 폴더의 `setup/`에 소유 기록, 변경한 키와 Digest, 파일별 백업을 남깁니다. 제거할 때 소유 기록이 없는 값과 사용자가 수정한 값을 보존합니다. Claude Code의 사용자 MCP 등록도 같은 방식으로 파일에서 처리합니다. | `src/setup.rs`, `src/setup/zcode.rs` |
 | 32 | PH1-RN | 전용 RPC에서 Core 메일함과 다른 발신자를 거부합니다. 중복 전송과 DEC-07 제거 명령의 거부를 시험합니다. | `src/daemon/rpc.rs` |
 | 33 | PH1-RN · COMM-10 | 로컬 Envelope의 Artifact Version 참조를 최대 16개까지 받습니다. 기존 저장 열에서 참조를 읽어 Core 수신 이벤트와 CLI 메일함에 표시합니다. | `src/daemon/envelope.rs`, `src/daemon/rpc.rs`, `src/daemon/mail.rs`, `src/proto.rs`, `src/store.rs`, `src/render.rs`, `src/daemon/ask.rs`, `src/daemon/sessions.rs`, `src/main.rs` |
+| 34 | PH1-RN · CI | 관리자 권한으로 실행하면 새 파일의 소유자가 토큰의 기본 소유자(Administrators)가 되므로, `protect()`가 소유자로 TokenUser 외에 TokenOwner도 받아들입니다. 다른 사용자가 만든 파일은 계속 거부합니다. GitHub Actions Windows 러너에서 발견 | `src/private.rs` |
 
 ## Acceptance and verification (PH0-RN-08)
 
