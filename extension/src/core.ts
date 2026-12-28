@@ -170,49 +170,23 @@ export class CoreConnection extends EventEmitter {
     location: Locations,
     options: CoreOptions,
   ): Promise<{ client: CoreClient; hello: HelloResult }> {
-    let token: string;
+    const token = await readToken(location);
     try {
-      const file = await open(location.tokenPath, "r");
-      try {
-        const info = await file.stat();
-        if (!info.isFile() || info.size !== 64)
-          throw new ConnectionError(
-            "authentication",
-            "Core 인증 파일 형식이 잘못됐습니다.",
-          );
-        const bytes = Buffer.alloc(64);
-        const read = await file.read(bytes, 0, 64, 0);
-        if (read.bytesRead !== 64)
-          throw new ConnectionError(
-            "authentication",
-            "Core 인증 파일 형식이 잘못됐습니다.",
-          );
-        token = bytes.toString("latin1");
-      } finally {
-        await file.close();
-      }
+      return await this.handshake(location, options, token);
     } catch (error) {
-      if (error instanceof ConnectionError) throw error;
-      if (
-        typeof error === "object" &&
-        error !== null &&
-        "code" in error &&
-        error.code === "ENOENT"
-      )
-        throw new ConnectionError(
-          "unavailable",
-          "Core 인증 파일이 없습니다. Core 시작 상태를 확인해 주세요.",
-        );
-      throw new ConnectionError(
-        "authentication",
-        "Core 인증 파일에 접근할 수 없습니다.",
-      );
+      // 새 Core는 주소를 연 다음 토큰을 바꿉니다. 그 사이에 이전 토큰을 읽었으면 새 값으로 한 번만 다시 연결합니다.
+      if (!(error instanceof ConnectionError) || error.code !== "unauthenticated")
+        throw error;
+      const rotated = await readToken(location);
+      if (rotated === token) throw error;
+      return this.handshake(location, options, rotated);
     }
-    if (!/^[0-9a-f]{64}$/.test(token))
-      throw new ConnectionError(
-        "authentication",
-        "Core 인증 파일 형식이 잘못됐습니다.",
-      );
+  }
+  private async handshake(
+    location: Locations,
+    options: CoreOptions,
+    token: string,
+  ): Promise<{ client: CoreClient; hello: HelloResult }> {
     const client = await CoreClient.connect(
       location.endpoint,
       options.timeoutMs,
@@ -288,6 +262,52 @@ export class CoreConnection extends EventEmitter {
     );
     this.retry.unref();
   }
+}
+async function readToken(location: Locations): Promise<string> {
+  let token: string;
+  try {
+    const file = await open(location.tokenPath, "r");
+    try {
+      const info = await file.stat();
+      if (!info.isFile() || info.size !== 64)
+        throw new ConnectionError(
+          "authentication",
+          "Core 인증 파일 형식이 잘못됐습니다.",
+        );
+      const bytes = Buffer.alloc(64);
+      const read = await file.read(bytes, 0, 64, 0);
+      if (read.bytesRead !== 64)
+        throw new ConnectionError(
+          "authentication",
+          "Core 인증 파일 형식이 잘못됐습니다.",
+        );
+      token = bytes.toString("latin1");
+    } finally {
+      await file.close();
+    }
+  } catch (error) {
+    if (error instanceof ConnectionError) throw error;
+    if (
+      typeof error === "object" &&
+      error !== null &&
+      "code" in error &&
+      error.code === "ENOENT"
+    )
+      throw new ConnectionError(
+        "unavailable",
+        "Core 인증 파일이 없습니다. Core 시작 상태를 확인해 주세요.",
+      );
+    throw new ConnectionError(
+      "authentication",
+      "Core 인증 파일에 접근할 수 없습니다.",
+    );
+  }
+  if (!/^[0-9a-f]{64}$/.test(token))
+    throw new ConnectionError(
+      "authentication",
+      "Core 인증 파일 형식이 잘못됐습니다.",
+    );
+  return token;
 }
 export function safeMessage(error: unknown): string {
   return error instanceof ConnectionError
