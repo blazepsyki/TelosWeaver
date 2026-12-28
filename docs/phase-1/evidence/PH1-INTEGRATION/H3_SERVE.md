@@ -69,6 +69,7 @@
 | Windows | `2695016` | 두 번째 Task가 첫 Task의 파일을 읽어 새 파일 작성 | 66초에 Plan `Completed`. `master`에 Merge Commit 두 개, 내용 일치, 작업 트리 깨끗함 |
 | Linux(Psyki-NAS) | `2695016` | 같음 | 34초에 Plan `Completed`, 결과 같음 |
 | Windows | `34a0531` | 같음 | 48초에 Plan `Completed`, 결과 같음. 실행 중 새 콘솔 창 0개 |
+| Linux(Psyki-NAS) | `8373ac6` | 파일 하나, 실제 Host 설정의 `[permissions]` 사용 | 24초에 반영까지 끝나고 Plan `Completed` |
 | Windows | 수정 중 | 파일 하나, 반영 거부 | `master` 변경 없음, 결과 Branch 유지 |
 
 **시험 중 찾아 고친 것**

@@ -43,7 +43,7 @@ models = ["haiku"]
 
 Host 설정은 이미 들어 있습니다. W `%APPDATA%\telos-weaver\config.toml`에는 `rnExecutable`(OD-43), R `~/.config/telos-weaver/config.toml`에는 `rnExecutable`과 `[providers.agy] vscodeListing = "hidden"`(OD-42)이 있습니다.
 
-Host 설정에는 아래 권한도 필요합니다. W에는 2026-12-28에 넣었습니다. R에는 아직 없으므로 파일 끝에 추가합니다. `hostIds`는 W `windows-local`, R `psyki-nas`입니다(확장의 `telosWeaver.hostId`와 같은 값). 권한은 프로젝트 설정이 아니라 Host 설정에 있어야 합니다.
+Host 설정에는 아래 권한도 필요하며, 2026-12-28에 W와 R 모두 넣었습니다. `hostIds`는 W `windows-local`, R `psyki-nas`입니다(확장의 `telosWeaver.hostId`와 같은 값). 권한은 프로젝트 설정이 아니라 Host 설정에 있어야 합니다.
 
 ```toml
 [permissions]
