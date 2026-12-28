@@ -1,0 +1,10 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 100 100" width="512" height="512" role="img" aria-labelledby="title">
+  <title id="title">TelosWeaver</title>
+  <!-- Approved final routes. Each route has a single flat color. Shared path overlays the joining agent. -->
+  <g fill="none" stroke-width="11" stroke-linecap="butt" stroke-linejoin="miter">
+    <path stroke="#9667EF" d="M9 12 H18 L46 60"/>
+    <path stroke="#C8ADFF" d="M9 37 H25 L40 22 H48 L86 88 H91"/>
+    <path stroke="#8054B3" d="M9 60 H91"/>
+    <path stroke="#6235BD" d="M9 88 H40 L84 12 H91"/>
+  </g>
+</svg>

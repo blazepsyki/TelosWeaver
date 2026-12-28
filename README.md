@@ -1,3 +1,5 @@
+<img src="assets/icons/TelosWeaver.svg" alt="" width="96" height="96">
+
 # TelosWeaver
 
 서로 다른 AI 에이전트(Codex, Claude Code, Antigravity)를 사용하여 **목표 확인 → 계획 → 위임 → 실행 → 산출물 수집 → 검증 → 승인 판단 → 재작업 또는 완료**를 관리하는 로컬 우선 오케스트레이터입니다.

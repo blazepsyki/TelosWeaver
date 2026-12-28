@@ -17,6 +17,7 @@ telos-adapters = { path = "crates/adapters" }
 telos-rn-client = { path = "crates/rn-client" }
 
 async-trait = "0.1.92"
+embed-resource = "3.0.12"
 futures = "0.3.34"
 getrandom = "0.4.3"
 libc = "0.2.190"

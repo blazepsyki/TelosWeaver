@@ -26,6 +26,9 @@ windows-sys = { workspace = true, features = ["Win32_Foundation", "Win32_Securit
 [target.'cfg(unix)'.dependencies]
 libc.workspace = true
 
+[target.'cfg(windows)'.build-dependencies]
+embed-resource.workspace = true
+
 [[bin]]
 name = "telos-weaver"
 path = "src/main.rs"
