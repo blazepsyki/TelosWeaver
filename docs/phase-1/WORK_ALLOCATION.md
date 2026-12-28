@@ -1,9 +1,9 @@
 # Phase 1 작업 배정표
 
 > **프로젝트:** TelosWeaver  
-> **갱신일:** 2026-11-07  
+> **갱신일:** 2026-12-28  
 > **범위 원본:** [Spec §19.6](../DEVELOPMENT_v1.5.md#196-phase-1-병렬-구현--작업-분할과-소유권), 절차는 §19.5를 PH1로 읽어 적용  
-> **현재 상태:** Phase 0 완료(G3 통과 확정, [Phase 0 배정표](../phase-0/WORK_ALLOCATION.md)). Phase 1의 **H0(공통 계약) 준비 중**. 다른 작업도 H0 계약 검토를 위해 먼저 배정할 수 있지만, 기능 구현은 H0 확정 뒤 시작합니다.  
+> **현재 상태:** Phase 0 완료(G3 통과 확정, [Phase 0 배정표](../phase-0/WORK_ALLOCATION.md)). Phase 1은 H0·H1 통과, 구성 요소 병합 완료. 실제 `serve` 경로의 결함([지원 백로그](../SUPPORT_BACKLOG.md) SB-29~31)을 고친 뒤 화면 확인과 H3 확정이 남았습니다.  
 > **확정:** 2026-11-07 사용자 확정, `c696cb4`로 `master`에 병합(Spec v1.5.10). 이 파일이 운영 원본입니다.
 
 ## 1. 단일 원본과 갱신 주체
@@ -12,7 +12,7 @@
 
 | 관리 항목 | 현재 값 |
 |---|---|
-| 대표 저장소 | `D:\Downloads\Vibe_dev\TelosWeaver`, Branch `master`. 공개 원격 `origin` = https://github.com/blazepsyki/TelosWeaver (`master`만 push) |
+| 대표 저장소 | `D:\Downloads\Vibe_dev\Ongoing Projects\TelosWeaver`, Branch `master`. 공개 원격 `origin` = https://github.com/blazepsyki/TelosWeaver (`master`만 push) |
 | 통합 담당자 ID | `claude-opus-5.5/session-c9336d2c` (Phase 0에서 유지, 2026-10-26 사용자 결정) |
 | 공통 계약 기준 Commit | **`33e8292`** (H0 `bac970e` + REQ1-001 `f743ef4` + REQ1-002 `7a4ad16` + REQ1-003: Task MCP 자격 경로 환경 변수, 승인 행위 낱말·인자 Digest, `capsule`의 Capsule Version 필수). PH1-CODEX·PH1-AGY는 이 기준으로 착수. 이전: `7a4ad16`, `f743ef4`, `bac970e`, Phase 0 `6a4f58a` |
 | Phase 0 이월 | [G3 대조표](../phase-0/evidence/PH0-INTEGRATION/G3_ACCEPTANCE.md) §3 P1-1~6, [지원 백로그](../SUPPORT_BACKLOG.md). 사용자 결정: 관련 작업에 편입 |
@@ -47,7 +47,7 @@
 |---|---|---|
 | H0 Phase 1 공통 계약 | **통과 확정** (2026-11-16 사용자 확정) | Spec §19.6.2. §5의 10종 계약·Core 공개 인터페이스·Contract 시험, 기준 Commit `bac970e`, [수용 대조표](H0_ACCEPTANCE_MAP.md). 확인은 검토 대행이며 각 담당이 착수 때 재확인(바꿀 점은 §4 변경 요청) |
 | H1 수직 경로 | 통과(2026-12-27, 통합 담당 판정 OD-26) | Spec §19.6.4 3번. 실제 Claude(`haiku`, OD-32)로 마스터 → Worker → Git Worktree → Artifact → 저장 → 재시작. 재시작 A 확정 결과 보존, 재시작 B 미완 Run `NeedsReconciliation`·잠금 유지. Windows·Linux 각 통과(`f7a7d81`). [H1 기록](evidence/PH1-INTEGRATION/H1_VERTICAL.md) |
-| H2 구성 통합 | 진행 중 | VALIDATION·MCP·EXT 통합, Local API `1.0`·Phase 1 Daemon(`6f04d88`), 마스터 여덟 kind·개입·검증 연결(`a14d280`), 실제 Provider Task MCP(Windows Claude·Antigravity, `957016f`). 병합 결과 Windows·Linux 각 Rust 432개·확장 단위 43개·실 Core 1개 통과. 남음: RN 통합, Codex 실환경 Task MCP, Linux 실환경 Task MCP(NAS Provider 재로그인) |
+| H2 구성 통합 | 진행 중 | VALIDATION·MCP·EXT 통합, Local API `1.0`·Phase 1 Daemon(`6f04d88`), 마스터 여덟 kind·개입·검증 연결(`a14d280`), 실제 Provider Task MCP(Windows Claude·Antigravity, `957016f`). 병합 결과 Windows·Linux 각 Rust 432개·확장 단위 43개·실 Core 1개 통과. 당시 남았던 RN 통합, Codex·Linux 실환경 Task MCP는 2026-12-27에 끝남([H3 E2E](evidence/PH1-INTEGRATION/H3_E2E.md)). **남음:** 실제 `serve`에서 Worker 위임이 거부되는 결함 SB-29와 SB-30·31(2026-12-28 발견) |
 | H3 Phase 1 수용 | 진행 중 | Spec §19.2, §18 P0 및 혼합 항목 P0 부분, E2E-01·04·05·06·08·09·13과 E2E-02·07·14의 P0 부분, 별도 코딩·실패 시나리오. 필수 환경 미검증 시 보류. **실환경 E2E(`b4f276d`, [증거](evidence/PH1-INTEGRATION/H3_E2E.md)):** Windows에서 E2E-01(Claude 초안 → Agy 검토 → 최종), E2E-13(다른 Provider 포크 거부·Agy 포크 → Capsule 대체), E2E-14(Claude 실행 중 승인: 사용자 전용 차단·마스터 자동 Turn), 코딩 경로(Worktree → `cargo test` 검증 → Diff → 완료) 통과. 실제 Worker 위임(DELEG-01, `c3c05cd`) 통과. **대조표 결과 열 작성(`3ff2845`·`a5308f3`·`c3c05cd`):** 105행 중 충족 47·충족(W) 12·부분 24·회귀 대기 4·미검증 5·미충족 13, [확인 보고 초안](evidence/PH1-INTEGRATION/H3_REPORT.md). 이벤트 검사 제곱 시간 결함 수정. PH1-RN 통합(`bde8158`). Codex 실환경(`b76eba4`): Task MCP 보고·위임과 코딩 E2E(마스터·코더 Codex) W·L 통과, Codex 0.180의 MCP 호출 승인 거부를 OD-38로 고침. E2E-02(상충 → Worker 미해결 보고 → 마스터 질문)·E2E-04(동시 실행 상한 거부) 실환경 W·L 통과, 마스터 입력에 Worker 보고 추가(OD-39, `ph1/e2e04`). 105행 중 충족 79·부분 21·미검증 5·미충족 0("충족(W)" 표기 정리). RN 설치는 `telos-rn setup`이 맡음(OD-40, CFG-03·E2E-09 충족, `dd383da`). 이월 P1-5 Windows 정상 종료는 제한 유지(OD-41), SB-13 Linux 확인(`bb62f16`). 확장 RN 상태·사유·버전과 `telos.rnSend` 접수·Receipt 분리 표시(Antigravity `3fcf8a0b-…`, 병합 `055dac4`, 단위 47 W·L·실 Core W·L·Extension Host W). COMM-10 RN 쪽: `rn.send` Artifact 참조(Core 확인·Fork 저장·표시, Codex RN Thread, 병합 `f4686cf`, Spec v1.5.27). Agy Linux 실환경 13/13과 E2E-01 L(Codex·Agy) 통과, Phase 1이 `vscodeListing`을 따르게 고침(OD-42, Spec v1.5.28). 105행 중 충족 84·부분 15·미검증 6·미충족 0. 사용자 재로그인 뒤 Claude Linux 실환경 17/17, Phase 1 E2E 3개·`phase1_mcp_live` 4개 L 통과, Linux 승인 경로 증거 추가, NAS Host 설정에 OD-42 적용(병합 `96a6a8d`). 105행 중 충족 89·부분 10·미검증 6·미충족 0. 사용자 승인으로 RN을 Windows·NAS 실제 설정에 설치하고 Claude·Codex 반영과 Core `rnExecutable` 연동 확인(OD-43, 병합 후 RN-01 충족). 105행 중 충족 90·부분 9·미검증 6·미충족 0. 남음: Remote SSH·확장 화면(OD-23), 사용자 확정 |
 
 ## 4. 계약·공통 파일 변경 요청
@@ -93,6 +93,7 @@ Phase 0 배정표 §6의 결정(줄바꿈, Linux·Remote SSH Host `psyki-nas`, C
 |---|---|---|---|
 | Phase 1 진행 방식 | §19.6 병렬 절차, 계약 게이트(H0) 먼저, 통합 담당 유지, 이월 과제는 관련 작업에 편입 | 적용 | 2026-10-26 |
 | 담당·위임 CLI·Linux·실환경 시험 | [진행 결정](OPERATING_DECISIONS.md) OD-01~26. 사용자 지정(Codex·Antigravity는 통합 담당이 CLI로 실행하고 세션 보존, Linux는 `Psyki-NAS`)과 통합 담당 권장안. 바꿀 때는 그 문서를 고침 | 적용 | 2026-12-27 |
+| CI·Release | Phase 0의 CI 보류를 바꿔 GitHub Actions 도입([OD-45](OPERATING_DECISIONS.md), [절차](../RELEASE.md)) | 적용 | 2026-12-28 |
 
 Phase 0 환경의 설치 버전·로그인 상태가 현재도 같다고 가정하지 않습니다. 실제 시험 시 Host·탐지 경로·CLI/확장/RN 버전과 인증 조건을 다시 기록합니다. Linux SSH 명령 실행과 VS Code Remote SSH UI 증거는 구분합니다. 사용자 전역 MCP/Hook 설정 변경은 기존 결정에 따른 명시적 실행·확인 범위를 지킵니다.
 
@@ -139,3 +140,4 @@ Phase 0 환경의 설치 버전·로그인 상태가 현재도 같다고 가정�
 | 2026-12-28 (시각 미기록) | `claude-opus-5.5/session-c9336d2c` | 두 번째 CI(run 52202502269)에서 Core Windows는 통과, RN Fork Windows 14건 실패(같은 관리자 소유자 원인). `rn-fork/src/private.rs` `protect()`도 TokenOwner 허용, TELOSWEAVER.md 34행. RN Fork W 211 통과 |
 | 2026-12-28 (시각 미기록) | `claude-opus-5.6/session-c0b89141` | 사용자 요청으로 프로젝트 아이콘 적용(`eb31062`): `assets/icons/`, Windows `telos-weaver.exe`(`crates/core/build.rs`, Windows 전용 빌드 의존성 `embed-resource`), 확장 `media/icon.png`, README. fmt·clippy·W 451 통과·확장 47 통과, `.vsix` 패키징 확인. Linux 미실행 |
 | 2026-12-28 14:37 | `antigravity/session-b6db5bbd` | 사용자 지시로 백업(`agy-drop-backup`)에서 Agy 위임 대화 3개(`e5e50220` PH1-AGY·`b781c36a` PH1-VALIDATION·`3fcf8a0b` PH1-EXT)의 본문·요약 원본(17.12·17.25 숨김 필드 제거)·색인·캐시를 현재 데이터와 병합해 `TelosWeaver` 프로젝트 목록에 복원(OD-44 보완). 복원 전 스냅샷 백업 및 무결성 확인 완료 | `5e27b82` |
+| 2026-12-28 (시각 미기록) | `claude-opus-5.6/session-c9336d2c` | 사용자 지시로 `v0.1.0` 태그(`fb821a2`)와 Draft Release 생성(run 52204608496, 체크섬·두 OS 실행 확인). 문서 최신화(README, Spec v1.5.30, 백로그 7건 해소 이동 등). 설정 예를 확인하다 실제 `serve`에서 Worker 위임이 거부되는 결함을 재현해 SB-29~31로 등록하고, 화면 점검표에 보류 안내를 넣음. 코드 변경 없음 | `ph1/docs` 병합 |
