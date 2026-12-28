@@ -6,7 +6,7 @@
 - 환경 표기: **W**는 Windows 로컬(Psyki-HOME), **R**은 VS Code Remote SSH로 연 Psyki-NAS입니다. 행마다 필요한 환경을 적었습니다.
 - 소요: W 전체 약 30분, R은 W에서 확인한 순서를 짧게 다시 밟습니다(약 15분). 모델은 `haiku`라 사용량이 적습니다.
 
-> **2026-12-28: 아직 시작하지 마십시오.** 지금 Core에서는 §0.3의 Plan이 Worker까지 진행되지 않습니다([지원 백로그](../../../SUPPORT_BACKLOG.md) SB-29~31). §0.2의 설정에도 필요한 `[permissions]`가 빠져 있습니다. 고친 뒤 이 문서의 준비 절차를 함께 갱신합니다. Plan이 필요 없는 연결·Health 확인은 지금도 할 수 있습니다.
+> **2026-12-28: 시작할 수 있습니다.** Plan이 Worker까지 진행되지 않던 문제(SB-29~32)를 고쳤습니다. 그 수정이 들어간 `master`로 Core와 확장을 다시 빌드하고, §0.2의 Host 설정에 `[permissions]`를 추가한 뒤 시작해 주십시오. Draft Release `0.1.0`은 쓰지 마십시오.
 
 ## 0. 준비
 
@@ -43,12 +43,25 @@ models = ["haiku"]
 
 Host 설정은 이미 들어 있습니다. W `%APPDATA%\telos-weaver\config.toml`에는 `rnExecutable`(OD-43), R `~/.config/telos-weaver/config.toml`에는 `rnExecutable`과 `[providers.agy] vscodeListing = "hidden"`(OD-42)이 있습니다.
 
+두 Host 설정 파일의 끝에 아래 권한을 추가합니다. `hostIds`는 W `windows-local`, R `psyki-nas`입니다(확장의 `telosWeaver.hostId`와 같은 값). 권한은 프로젝트 설정이 아니라 Host 설정에 있어야 합니다.
+
+```toml
+[permissions]
+providers = ["claude", "codex", "agy"]
+hostIds = ["windows-local"]
+workspaceModes = ["none", "git-worktree"]
+writableWorkspaceIds = []
+commands = []
+network = false
+masterApprovableActions = []
+```
+
 ### 0.3 시험 Plan
 
 1. **TelosWeaver: Core 시작 / 연결**
 2. **TelosWeaver: 새 Plan 만들기**, 목표: `calc.py의 add 함수 버그를 고쳐 주세요. 고치기 전에 반환값을 정수로 할지 실수로 할지 저에게 한 번 물어봐 주세요.`
    - 마지막 문장은 질문(UI-03)이 생기게 하려는 것입니다. 마스터가 묻지 않으면 3번 단계에서 **TelosWeaver: Plan에 메시지 보내기**로 "진행 전에 정수/실수를 저에게 물어보세요"를 보냅니다.
-3. 진행하면서 아래 표를 확인합니다.
+3. 진행하면서 아래 표를 확인합니다. 답한 뒤에는 따로 메시지를 보내지 않아도 이어서 진행하고, 작업이 모두 끝나면 마지막 질문에 "계획 완료" 선택지가 나옵니다. UI-03의 취소를 먼저 해 보려면 그 질문은 남겨 둡니다.
 
 ## 1. W 확인 (Windows)
 

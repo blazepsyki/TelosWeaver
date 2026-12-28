@@ -24,7 +24,7 @@ Phase 0 구성의 상태는 모두 메모리에 있으며 Daemon 재시작 후 �
 
 ### Phase 1 모듈
 
-아래 모듈은 모두 구현되어 `integration::Phase1Core`가 조립하고 `Phase1Daemon`(`serve`)이 엽니다. 공개 Trait과 오류 타입은 각 `mod.rs`에 있습니다(Spec §19.6.2). 실제 `serve`에서는 Worker 위임이 아직 되지 않습니다(지원 백로그 SB-29~31). 모듈 사이는 `Arc<dyn Trait>`로 주입하며 `tests/phase1_h0_interfaces.rs`가 객체 안전성을 확인합니다.
+아래 모듈은 모두 구현되어 `integration::Phase1Core`가 조립하고 `Phase1Daemon`(`serve`)이 엽니다. 공개 Trait과 오류 타입은 각 `mod.rs`에 있습니다(Spec §19.6.2). `serve`는 마스터 결과를 다음 Turn에 이어 Plan을 끝까지 진행합니다(`master/progress.rs`, Spec §4.2). 모듈 사이는 `Arc<dyn Trait>`로 주입하며 `tests/phase1_h0_interfaces.rs`가 객체 안전성을 확인합니다.
 
 | 모듈 | 공개 인터페이스 | 책임 | Spec | 소유 | 주요 요구사항 |
 |---|---|---|---|---|---|
