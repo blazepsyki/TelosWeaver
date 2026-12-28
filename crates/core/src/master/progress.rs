@@ -3,7 +3,7 @@
 //! - 마스터가 정할 일이 있으면(시작할 수 있는 Task, 실행이 끝난 Task, 거부된 결정, 모두 끝난 Plan) 다음 Turn입니다.
 //! - Worker·검증·승인처럼 끝나기를 기다릴 일만 있으면 기다립니다. 상태가 바뀌면 다시 판단합니다.
 //! - 사용자 질문이 열려 있으면 답할 때까지 새 Turn을 시작하지 않습니다. 이미 실행 중인 Task는 계속됩니다.
-//! - 사용자가 정할 원본 반영 승인이 있을 때도 새 Turn을 시작하지 않습니다. 다음 Task가 반영된 파일에서 시작하게 합니다.
+//! - 사용자가 정할 원본 반영 승인이 있거나 그 답을 아직 처리하지 않았을 때도 새 Turn을 시작하지 않습니다. 다음 Task가 반영된 파일에서 시작하게 합니다.
 //! - Plan 상태가 그대로인 Turn이 [`MAX_STALLED_TURNS`]번 이어지거나, 사용자 입력 없이 [`MAX_AUTO_TURNS`]번을 넘거나,
 //!   Turn을 실행하지 못하면 멈추고 사용자에게 묻습니다.
 use serde_json::json;
@@ -217,8 +217,11 @@ impl PlanController {
             .task(&Self::master_task_id(self.plan_id()))
             .map_err(store_error)?;
         let questions = questions::open_questions(store, self.plan_id()).map_err(store_error)?;
+        // 답을 기다리는 승인을 먼저 읽습니다. 순서를 바꾸면 그 사이에 한 답을 놓치고, 반영하기 전에 다음 Turn이 시작됩니다.
         let merges = self.pending_merges()?;
+        let settling = self.merges_settling()?;
         let open = plan.status == PlanStatus::Active
+            && !settling
             && !merges.iter().any(|(approval, _)| approval.user_only)
             && questions.is_empty()
             && master.is_some_and(|task| {

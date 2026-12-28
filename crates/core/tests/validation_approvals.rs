@@ -4,7 +4,7 @@
 mod support;
 
 use support::*;
-use telos_core::persistence::Store;
+use telos_core::persistence::{StateWrite, Store};
 use telos_core::validation::{ApprovalRequest, ApprovalService, ValidationError};
 use telos_schema::*;
 
@@ -712,4 +712,55 @@ async fn restart_reopen_store_preserves_approvals_and_journal() {
             .count()
             >= 6
     );
+}
+
+// §14.3, SB-33: 승인과 함께 저장할 기록이 거부되면 승인도 남지 않습니다.
+#[tokio::test]
+async fn linked_records_are_stored_with_the_approval_or_not_at_all() {
+    let env = ValidationEnv::plain("appr-linked");
+    env.write_default_user_config("", &[]);
+    let request = || ApprovalRequest {
+        kind: ApprovalKind::Action,
+        plan_id: PLAN_ID.into(),
+        task_id: Some("t1".into()),
+        run_id: None,
+        contract_revision: Some(1),
+        targets: vec![],
+        action: Some(git_merge_action("main", "digest-1")),
+        user_only: true,
+        expires_at: None,
+    };
+    let record = |digest: &str| IdempotencyRecord {
+        scope: "linked".into(),
+        key: "one".into(),
+        payload_digest: digest.into(),
+        result: Default::default(),
+        created_at: "2026-12-28T00:00:00Z".into(),
+    };
+    let first = record("a");
+    let stored = env
+        .approvals
+        .request_with(
+            request(),
+            Box::new(move |_| vec![StateWrite::Idempotency { record: first }]),
+        )
+        .await
+        .unwrap();
+    assert!(env.db.idempotency("linked", "one").unwrap().is_some());
+
+    let conflicting = record("b");
+    env.approvals
+        .request_with(
+            request(),
+            Box::new(move |_| {
+                vec![StateWrite::Idempotency {
+                    record: conflicting,
+                }]
+            }),
+        )
+        .await
+        .unwrap_err();
+    let left = env.db.plan_approvals(PLAN_ID).unwrap();
+    assert_eq!(left.len(), 1);
+    assert_eq!(left[0].approval_id, stored.approval_id);
 }

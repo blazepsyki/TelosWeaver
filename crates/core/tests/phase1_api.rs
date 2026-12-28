@@ -1002,6 +1002,40 @@ async fn question(client: &mut Client, plan_id: &str) -> Value {
     panic!("no question was opened: {state}");
 }
 
+/// 설명 없이 저장된 원본 반영 승인이 보이는지 시험 내내 살핍니다. 승인과 설명은 한 번에 저장해야 합니다.
+struct OfferWatch {
+    stop: Arc<std::sync::atomic::AtomicBool>,
+    thread: std::thread::JoinHandle<usize>,
+}
+
+fn watch_merge_offers(core: &Arc<Phase1Core>) -> OfferWatch {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let stop = Arc::new(AtomicBool::new(false));
+    let (stopped, core) = (stop.clone(), core.clone());
+    let thread = std::thread::spawn(move || {
+        let mut bare = 0;
+        while !stopped.load(Ordering::SeqCst) {
+            for plan in core.store.plans().unwrap() {
+                for approval in core.store.plan_approvals(&plan.value.id).unwrap() {
+                    if core.merges.offer(&approval.approval_id).unwrap().is_none() {
+                        bare += 1;
+                    }
+                }
+            }
+            std::thread::yield_now();
+        }
+        bare
+    });
+    OfferWatch { stop, thread }
+}
+
+impl OfferWatch {
+    fn finish(self) -> usize {
+        self.stop.store(true, std::sync::atomic::Ordering::SeqCst);
+        self.thread.join().unwrap()
+    }
+}
+
 /// 원본 반영 승인에 답합니다.
 async fn answer_merge(client: &mut Client, key: &str, asked: &Value, answer: &str) {
     let answered = client
@@ -1332,6 +1366,7 @@ async fn a_worker_over_its_time_limit_does_not_hold_the_plan() {
 #[tokio::test(flavor = "multi_thread")]
 async fn approved_results_reach_the_source_branch_and_the_next_task() {
     let mut c = serve_git("api-merge", GIT_SETTINGS).await;
+    let watch = watch_merge_offers(&c.core);
     c.reply(write_task("w1", "first.txt", "one"));
     c.reply(write_task("w2", "second.txt", "two"));
     c.reply([ask("What next?")]);
@@ -1401,6 +1436,11 @@ async fn approved_results_reach_the_source_branch_and_the_next_task() {
     assert!(last.contains("into master was declined"), "{last}");
     assert!(last.contains("\"resultBranch\":\"telos/ws-w2\""), "{last}");
     c.server.shutdown().await.unwrap();
+    assert_eq!(
+        watch.finish(),
+        0,
+        "a merge approval was visible without its description"
+    );
 }
 
 /// 정책이 허용하면 마스터가 반영을 결정합니다. 충돌하면 원본을 바꾸지 않고 파일 이름을 마스터에게 알립니다.
@@ -1516,11 +1556,26 @@ async fn a_restart_finishes_or_asks_again_about_an_answered_merge() {
     let second = pending[0].0.approval_id.clone();
     c.core.recover().await.unwrap();
     assert_eq!(c.core.merges.pending(&plan_id).unwrap().len(), 1);
+    // 답한 뒤 반영을 끝내기 전에는 새 마스터 Turn을 시작하지 않습니다. 다음 Task가 반영된 파일에서 시작해야 합니다.
+    let plan = telos_core::master::PlanController::open(
+        c.core.plan_deps(),
+        telos_core::integration::plan_settings(
+            c.core.settings.as_ref(),
+            &c.project,
+            fixtures::PROJECT_ID,
+            HOST,
+        ),
+        &plan_id,
+    )
+    .unwrap();
+    assert!(!plan.view().await.unwrap().open);
     approvals
         .decide(&second, ApprovalActor::User, ApprovalAnswer::Allow)
         .await
         .unwrap();
+    assert!(!plan.view().await.unwrap().open);
     c.core.recover().await.unwrap();
+    assert!(plan.view().await.unwrap().open);
     assert!(c.project.join("out.txt").is_file());
     let head = git(&c.project, &["rev-parse", "HEAD"]);
     let outcome = c.core.merges.outcome(&second).unwrap().unwrap();

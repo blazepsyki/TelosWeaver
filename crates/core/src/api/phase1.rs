@@ -25,7 +25,7 @@ use async_trait::async_trait;
 use futures::StreamExt;
 use serde_json::{Value, json};
 use telos_schema::{
-    AgentSelection, ApprovalActor, ApprovalAnswer, ApprovalState, ArtifactVersionRef,
+    AgentSelection, ApprovalActor, ApprovalAnswer, ApprovalKind, ApprovalState, ArtifactVersionRef,
     IdempotencyRecord, JournalKind, JournalScope, PlanStatus, TaskToolError, TaskToolErrorCode,
     ValidationJobStatus, ValidationKind,
     api::{
@@ -863,11 +863,10 @@ impl Phase1Api {
                 .collect();
         let provider_pending = self.core.host.pending_approvals();
         for approval in store.plan_approvals(&p.plan_id).map_err(store_error)? {
-            // Provider 승인 요청의 기록은 아래 `provider:` 항목으로 한 번만 보여 줍니다.
+            // Run에 묶인 행위 승인은 Provider 승인 요청의 기록입니다. 아래 `provider:` 항목으로만 보여 줍니다.
+            // 대기 목록에 아직 없는 기록에 답하면 Provider에 전달되지 않습니다.
             if approval.state != ApprovalState::Pending
-                || provider_pending
-                    .iter()
-                    .any(|r| r.approval_id.as_deref() == Some(approval.approval_id.as_str()))
+                || (approval.kind == ApprovalKind::Action && approval.run_id.is_some())
             {
                 continue;
             }
