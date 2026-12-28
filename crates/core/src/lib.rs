@@ -11,6 +11,7 @@ pub mod master;
 pub mod mcp;
 pub mod persistence;
 pub mod policy;
+mod process;
 pub mod scheduler;
 pub mod validation;
 pub mod workspace;

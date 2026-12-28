@@ -40,6 +40,14 @@ pub enum WorkspaceError {
     },
 }
 
+/// Task가 쓰는 Workspace ID입니다. 계약에 없으면 `ws-<Task ID>`입니다 (§10).
+pub fn workspace_id_of(task: &telos_schema::TaskSpec) -> String {
+    task.workspace
+        .workspace_id
+        .clone()
+        .unwrap_or_else(|| format!("ws-{}", task.id))
+}
+
 #[async_trait]
 pub trait WorkspaceManager: Send + Sync {
     /// Task의 Workspace를 준비합니다. 읽기 Task는 원본, 쓰기 Task는 새 Worktree입니다.

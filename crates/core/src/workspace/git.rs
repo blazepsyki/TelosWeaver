@@ -33,7 +33,7 @@ impl Git {
     }
 
     fn command(&self, dir: &Path, args: &[&str]) -> Command {
-        let mut command = Command::new(&self.program);
+        let mut command = crate::process::hidden_command(&self.program);
         command
             .arg("-C")
             .arg(dir)

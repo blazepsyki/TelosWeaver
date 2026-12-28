@@ -370,3 +370,33 @@ fn output_contract_check_reports_each_problem() {
         ]
     );
 }
+
+// 본문 출력의 Content Type이 계약과 다르면 등록하지 않고 기대한 형식을 알려 줍니다.
+#[test]
+fn inline_outputs_must_use_the_contract_content_type() {
+    let env = Env::new("content-type");
+    let mut answer = output("answer", ArtifactKind::Text);
+    answer.content_type = Some("text/markdown".into());
+    let task = spec("task-1", vec![answer]);
+    let report = |content_type: &str| {
+        register_reported_outputs(
+            &env.artifacts,
+            OutputOrigin {
+                task: &task,
+                run_id: "run-1",
+                workspace_root: None,
+                source_revision: None,
+            },
+            &[inline("answer", content_type, "done")],
+        )
+    };
+    assert_eq!(
+        report("text/plain").unwrap_err(),
+        OutputError::ContentTypeMismatch {
+            output_name: "answer".into(),
+            expected: "text/markdown".into(),
+            found: "text/plain".into(),
+        }
+    );
+    assert!(report("text/markdown; charset=utf-8").is_ok());
+}

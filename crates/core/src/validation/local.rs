@@ -12,7 +12,6 @@
 use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::path::{Path, PathBuf};
-use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -841,12 +840,7 @@ impl Inner {
         &self,
         task: &TaskRecord,
     ) -> Result<Option<telos_schema::WorkspaceRecord>, ValidationError> {
-        let workspace_id = task
-            .spec
-            .workspace
-            .workspace_id
-            .clone()
-            .unwrap_or_else(|| format!("ws-{}", task.spec.id));
+        let workspace_id = crate::workspace::workspace_id_of(&task.spec);
         if let Some(ws) = self.store.workspace(&workspace_id).map_err(store_error)? {
             return Ok(Some(ws));
         }
@@ -866,7 +860,7 @@ impl Inner {
                 return Ok(root);
             }
         }
-        let out = Command::new(&self.config.git)
+        let out = crate::process::hidden_command(&self.config.git)
             .arg("-C")
             .arg(&self.config.project_root)
             .args(["rev-parse", "--show-toplevel"])
@@ -885,7 +879,7 @@ impl Inner {
     }
 
     fn verify_git_commit(&self, git_root: &Path, commit: &str) -> Result<(), ValidationError> {
-        let out = Command::new(&self.config.git)
+        let out = crate::process::hidden_command(&self.config.git)
             .arg("-C")
             .arg(git_root)
             .args(["rev-parse", "--verify", &format!("{commit}^{{commit}}")])
@@ -1899,7 +1893,7 @@ fn create_detached_worktree(
         std::fs::create_dir_all(parent).map_err(|e| e.to_string())?;
     }
     let dir_text = dir.to_string_lossy().to_string();
-    let out = Command::new(git)
+    let out = crate::process::hidden_command(git)
         .arg("-C")
         .arg(git_root)
         .args(["worktree", "add", "--detach", &dir_text, commit])
@@ -1914,7 +1908,7 @@ fn create_detached_worktree(
 
 fn remove_detached_worktree(git: &Path, git_root: &Path, dir: &Path) {
     let dir_text = dir.to_string_lossy().to_string();
-    let _ = Command::new(git)
+    let _ = crate::process::hidden_command(git)
         .arg("-C")
         .arg(git_root)
         .args(["worktree", "remove", "--force", &dir_text])
@@ -1923,7 +1917,7 @@ fn remove_detached_worktree(git: &Path, git_root: &Path, dir: &Path) {
     if dir.exists() {
         let _ = std::fs::remove_dir_all(dir);
     }
-    let _ = Command::new(git)
+    let _ = crate::process::hidden_command(git)
         .arg("-C")
         .arg(git_root)
         .args(["worktree", "prune"])

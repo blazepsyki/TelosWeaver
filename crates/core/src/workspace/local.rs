@@ -305,10 +305,7 @@ impl Inner {
                 ),
             });
         }
-        let workspace_id = request
-            .workspace_id
-            .clone()
-            .unwrap_or_else(|| format!("ws-{}", task.spec.id));
+        let workspace_id = super::workspace_id_of(&task.spec);
         let task_id = task.spec.id.as_str();
         let existing = self.store.workspace(&workspace_id).map_err(store_error)?;
 

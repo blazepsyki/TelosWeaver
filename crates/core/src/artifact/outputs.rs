@@ -52,6 +52,12 @@ pub enum OutputError {
     NotAFile {
         path: String,
     },
+    /// 본문 출력의 Content Type이 계약과 다름
+    ContentTypeMismatch {
+        output_name: String,
+        expected: String,
+        found: String,
+    },
     /// JSON 출력(`structured` 또는 `application/json`)이 JSON이 아님
     InvalidJson {
         output_name: String,
@@ -110,7 +116,16 @@ pub fn register_reported_outputs(
                 content_type,
                 text,
             } => {
-                contract_for(origin.task, output_name)?;
+                // 여기서 거부해야 Worker가 같은 실행 안에서 고쳐 다시 보고할 수 있습니다.
+                if let Some(expected) = &contract_for(origin.task, output_name)?.content_type
+                    && !same_media_type(expected, content_type)
+                {
+                    return Err(OutputError::ContentTypeMismatch {
+                        output_name: output_name.clone(),
+                        expected: expected.clone(),
+                        found: content_type.clone(),
+                    });
+                }
                 (
                     output_name,
                     content_type.clone(),

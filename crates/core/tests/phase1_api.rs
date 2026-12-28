@@ -396,6 +396,56 @@ async fn connection_scopes_separate_clients_from_task_credentials() {
     let _ = credential;
 }
 
+/// Workspace ID를 정하지 않은 Task(`serve`의 기본)도 파일 출력을 보고하고, 형식이 다르면 같은 실행 안에서 고칩니다.
+#[tokio::test]
+async fn a_worker_reports_files_from_its_default_workspace_and_can_fix_a_refused_report() {
+    let a = api("api-report-file").await;
+    let mut task = spec("w1", "wait", WorkspaceMode::Directory, None);
+    task.outputs = plan_settings().worker_template.outputs;
+    let mut file = task.outputs[0].clone();
+    file.id = "out-note".into();
+    file.name = "note".into();
+    file.kind = ArtifactKind::File;
+    file.content_type = None;
+    task.outputs.push(file);
+    let run_id = start(&a.core, task).await;
+    let root = a.core.store.workspace("ws-w1").unwrap().unwrap().root_path;
+    std::fs::write(std::path::Path::new(&root.unwrap()).join("note.txt"), "hi").unwrap();
+    let credential = read_credential(&a.dir.root.join("state").join("task-mcp"), &run_id);
+    let mut worker = Client::connect(&credential.endpoint).await;
+    worker.hello(&credential.token).await;
+    let input = |key: &str, content_type: &str| {
+        tool(
+            "report_task_result",
+            json!({
+                "idempotencyKey": key,
+                "summary": "done",
+                "outputs": [
+                    {"source": "inline", "outputName": "answer", "contentType": content_type, "text": "ok"},
+                    {"source": "workspace-file", "outputName": "note", "relativePath": "note.txt"}
+                ],
+                "unresolved": []
+            }),
+        )
+    };
+    let refused = worker
+        .call("tasks.tool", input("r1", "text/markdown"))
+        .await;
+    assert_eq!(refused["error"]["code"], "invalid_request", "{refused}");
+    assert!(
+        refused["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("expected: \"text/plain\""),
+        "{refused}"
+    );
+    let accepted = worker.call("tasks.tool", input("r2", "text/plain")).await;
+    assert!(accepted["error"].is_null(), "{accepted}");
+    a.fake.release(&run_id);
+    assert_eq!(report(&a.core, &run_id).await, RunStatus::Succeeded);
+    a.server.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn stdio_bridge_lists_tools_and_relays_calls() {
     let a = api("api-stdio").await;
