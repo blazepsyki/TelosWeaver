@@ -19,7 +19,7 @@ use telos_schema::{
 };
 
 use super::time::{self, Clock};
-use super::{ApprovalRequest, ApprovalService, ValidationError};
+use super::{ApprovalRequest, ApprovalService, LinkedWrites, ValidationError};
 use crate::config::{ConfigService, effective_permissions};
 use crate::persistence::{StateWrite, Store, StoreError, WriteBatch};
 
@@ -128,7 +128,11 @@ impl StoreApprovalService {
 
 #[async_trait]
 impl ApprovalService for StoreApprovalService {
-    async fn request(&self, request: ApprovalRequest) -> Result<ApprovalDecision, ValidationError> {
+    async fn request_with(
+        &self,
+        request: ApprovalRequest,
+        linked: LinkedWrites,
+    ) -> Result<ApprovalDecision, ValidationError> {
         let _guard = self.gate.lock().await;
         if request.plan_id.trim().is_empty() {
             return Err(ValidationError::NotAllowed {
@@ -212,6 +216,7 @@ impl ApprovalService for StoreApprovalService {
                 });
             }
         }
+        writes.extend(linked(&decision));
         self.store
             .apply(WriteBatch::new(writes))
             .map_err(store_error)?;

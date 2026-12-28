@@ -14,6 +14,7 @@ pub use local::{
 };
 pub use time::Clock;
 
+use crate::persistence::StateWrite;
 use async_trait::async_trait;
 use telos_schema::{
     ApprovalAction, ApprovalActor, ApprovalAnswer, ApprovalDecision, ApprovalKind,
@@ -68,9 +69,20 @@ pub struct ApprovalRequest {
     pub expires_at: Option<String>,
 }
 
+/// 저장할 승인을 받아 함께 저장할 기록을 만듭니다.
+pub type LinkedWrites = Box<dyn FnOnce(&ApprovalDecision) -> Vec<StateWrite> + Send>;
+
 #[async_trait]
 pub trait ApprovalService: Send + Sync {
-    async fn request(&self, request: ApprovalRequest) -> Result<ApprovalDecision, ValidationError>;
+    async fn request(&self, request: ApprovalRequest) -> Result<ApprovalDecision, ValidationError> {
+        self.request_with(request, Box::new(|_| Vec::new())).await
+    }
+    /// 승인과 그 승인을 설명하는 기록(`linked`)을 같은 배치로 저장합니다. 따로 저장하면 그 사이에 승인만 보입니다.
+    async fn request_with(
+        &self,
+        request: ApprovalRequest,
+        linked: LinkedWrites,
+    ) -> Result<ApprovalDecision, ValidationError>;
     async fn decide(
         &self,
         approval_id: &str,

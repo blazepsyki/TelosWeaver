@@ -215,7 +215,7 @@ impl SourceMerges {
                 Some(outcome) => outcome,
                 None => {
                     let Some(offer) = self.offer(&approval.approval_id)? else {
-                        // 승인만 저장되고 내용이 저장되지 않았습니다. 물을 수 없으므로 새로 엽니다.
+                        // 이전 버전은 승인과 내용을 따로 저장했습니다. 내용이 없으면 물을 수 없으므로 새로 엽니다.
                         self.discard(&approval, "the merge request was incomplete")
                             .await?;
                         if let Some(candidate) = self.candidate(&task)? {
@@ -352,46 +352,52 @@ impl SourceMerges {
             &candidate.branch,
             &candidate.revision,
         );
-        let approval = self
-            .approvals
-            .request(ApprovalRequest {
-                kind: ApprovalKind::Action,
-                plan_id: task.spec.plan_id.clone(),
-                task_id: Some(task.spec.id.clone()),
-                // Run에 묶인 행위 승인은 재시작 때 철회합니다. 이 승인은 끝난 Task의 것이라 그대로 남아야 합니다.
-                run_id: None,
-                contract_revision: Some(task.spec.revision),
-                targets: vec![candidate.target],
-                action: Some(action),
-                user_only: previous_failure.is_some(),
-                expires_at: None,
-            })
-            .await
-            .map_err(store_error)?;
-        let offer = MergeOffer {
-            approval_id: approval.approval_id,
-            task_id: task.spec.id.clone(),
-            workspace_id: candidate.workspace_id,
-            branch: candidate.branch,
-            revision: candidate.revision,
-            files,
-            previous_failure,
+        let user_only = previous_failure.is_some();
+        let request = ApprovalRequest {
+            kind: ApprovalKind::Action,
+            plan_id: task.spec.plan_id.clone(),
+            task_id: Some(task.spec.id.clone()),
+            // Run에 묶인 행위 승인은 재시작 때 철회합니다. 이 승인은 끝난 Task의 것이라 그대로 남아야 합니다.
+            run_id: None,
+            contract_revision: Some(task.spec.revision),
+            targets: vec![candidate.target],
+            action: Some(action),
+            user_only,
+            expires_at: None,
         };
-        self.record(
-            &task.spec.plan_id,
-            OFFER_SCOPE,
-            &offer.approval_id,
-            &offer.task_id,
-            object(&offer),
-            json!({
-                "event": "source-merge-requested",
-                "approvalId": offer.approval_id,
-                "taskId": offer.task_id,
-                "summary": offer.summary(),
-                "reason": offer.reason(),
-                "userOnly": approval.user_only,
-            }),
-        )
+        let (plan_id, task_id) = (task.spec.plan_id.clone(), task.spec.id.clone());
+        // 승인과 묻는 내용을 한 번에 저장합니다. 나누면 그 사이에 내용 없는 승인이 보이고, 답이 일반 승인으로 처리됩니다.
+        let linked = move |approval: &ApprovalDecision| {
+            let offer = MergeOffer {
+                approval_id: approval.approval_id.clone(),
+                task_id,
+                workspace_id: candidate.workspace_id,
+                branch: candidate.branch,
+                revision: candidate.revision,
+                files,
+                previous_failure,
+            };
+            records(
+                &plan_id,
+                OFFER_SCOPE,
+                &offer.approval_id,
+                &offer.task_id,
+                object(&offer),
+                json!({
+                    "event": "source-merge-requested",
+                    "approvalId": offer.approval_id,
+                    "taskId": offer.task_id,
+                    "summary": offer.summary(),
+                    "reason": offer.reason(),
+                    "userOnly": approval.user_only,
+                }),
+            )
+        };
+        self.approvals
+            .request_with(request, Box::new(linked))
+            .await
+            .map(|_| ())
+            .map_err(store_error)
     }
 
     /// 결정된 승인 하나를 처리합니다. 저장소 오류만 `Err`입니다.
@@ -514,47 +520,47 @@ impl SourceMerges {
     fn record_outcome(&self, plan_id: &str, outcome: &MergeOutcome) -> Result<(), PlanError> {
         let mut event = json!(outcome);
         event["event"] = json!("source-merge-finished");
-        self.record(
-            plan_id,
-            OUTCOME_SCOPE,
-            &outcome.approval_id,
-            &outcome.task_id,
-            object(outcome),
-            event,
-        )
-    }
-
-    fn record(
-        &self,
-        plan_id: &str,
-        scope: &str,
-        key: &str,
-        task_id: &str,
-        result: JsonObject,
-        event: Value,
-    ) -> Result<(), PlanError> {
         self.store
-            .apply(WriteBatch::new(vec![
-                StateWrite::Idempotency {
-                    record: IdempotencyRecord {
-                        scope: scope.into(),
-                        key: key.to_owned(),
-                        payload_digest: args_digest(&Value::Object(result.clone())),
-                        result,
-                        created_at: crate::integration::timestamp(),
-                    },
-                },
-                StateWrite::Journal {
-                    scope: JournalScope {
-                        plan_id: Some(plan_id.to_owned()),
-                        task_id: Some(task_id.to_owned()),
-                        run_id: None,
-                    },
-                    kind: JournalKind::Control,
-                    payload: object(&event),
-                },
-            ]))
+            .apply(WriteBatch::new(records(
+                plan_id,
+                OUTCOME_SCOPE,
+                &outcome.approval_id,
+                &outcome.task_id,
+                object(outcome),
+                event,
+            )))
             .map(|_| ())
             .map_err(store_error)
     }
+}
+
+/// 승인마다 한 번 남기는 기록과 그 Journal 항목입니다.
+fn records(
+    plan_id: &str,
+    scope: &str,
+    key: &str,
+    task_id: &str,
+    result: JsonObject,
+    event: Value,
+) -> Vec<StateWrite> {
+    vec![
+        StateWrite::Idempotency {
+            record: IdempotencyRecord {
+                scope: scope.into(),
+                key: key.to_owned(),
+                payload_digest: args_digest(&Value::Object(result.clone())),
+                result,
+                created_at: crate::integration::timestamp(),
+            },
+        },
+        StateWrite::Journal {
+            scope: JournalScope {
+                plan_id: Some(plan_id.to_owned()),
+                task_id: Some(task_id.to_owned()),
+                run_id: None,
+            },
+            kind: JournalKind::Control,
+            payload: object(&event),
+        },
+    ]
 }
