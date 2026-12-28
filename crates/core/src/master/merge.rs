@@ -266,6 +266,21 @@ impl SourceMerges {
         Ok(pending)
     }
 
+    /// 답은 했지만 다음 [`Self::advance`]가 아직 처리하지 않은 승인이 있는지 봅니다.
+    pub fn settling(&self, plan_id: &str) -> Result<bool, PlanError> {
+        for task in self.store.plan_tasks(plan_id).map_err(store_error)? {
+            if task.status == TaskStatus::Completed
+                && let Some(approval) = self.latest(plan_id, &task.spec.id)?
+                && approval.state != ApprovalState::Pending
+                && self.offer(&approval.approval_id)?.is_some()
+                && self.outcome(&approval.approval_id)?.is_none()
+            {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    }
+
     /// 마스터에게 보여 주는 그 Task의 반영 상태입니다. 반영할 것이 없으면 `None`입니다.
     pub fn state(&self, plan_id: &str, task_id: &str) -> Result<Option<Value>, PlanError> {
         let Some(approval) = self.latest(plan_id, task_id)? else {

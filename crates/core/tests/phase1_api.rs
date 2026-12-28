@@ -1556,11 +1556,26 @@ async fn a_restart_finishes_or_asks_again_about_an_answered_merge() {
     let second = pending[0].0.approval_id.clone();
     c.core.recover().await.unwrap();
     assert_eq!(c.core.merges.pending(&plan_id).unwrap().len(), 1);
+    // 답한 뒤 반영을 끝내기 전에는 새 마스터 Turn을 시작하지 않습니다. 다음 Task가 반영된 파일에서 시작해야 합니다.
+    let plan = telos_core::master::PlanController::open(
+        c.core.plan_deps(),
+        telos_core::integration::plan_settings(
+            c.core.settings.as_ref(),
+            &c.project,
+            fixtures::PROJECT_ID,
+            HOST,
+        ),
+        &plan_id,
+    )
+    .unwrap();
+    assert!(!plan.view().await.unwrap().open);
     approvals
         .decide(&second, ApprovalActor::User, ApprovalAnswer::Allow)
         .await
         .unwrap();
+    assert!(!plan.view().await.unwrap().open);
     c.core.recover().await.unwrap();
+    assert!(plan.view().await.unwrap().open);
     assert!(c.project.join("out.txt").is_file());
     let head = git(&c.project, &["rev-parse", "HEAD"]);
     let outcome = c.core.merges.outcome(&second).unwrap().unwrap();

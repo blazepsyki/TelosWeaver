@@ -387,6 +387,14 @@ impl PlanController {
         }
     }
 
+    /// 답한 원본 반영을 아직 처리하지 않았는지 봅니다.
+    pub(super) fn merges_settling(&self) -> Result<bool, PlanError> {
+        match &self.merges {
+            Some(merges) => merges.settling(&self.plan_id),
+            None => Ok(false),
+        }
+    }
+
     /// 이 Revision의 마지막 `task-report`에서 요약과 미해결 항목을 꺼냅니다(§4.1, E2E-02). 길이를 자르고,
     /// 프롬프트는 이것을 Worker가 보고한 자료로 표시합니다(SAFE-09).
     fn worker_report(&self, versions: &[telos_schema::ArtifactVersion]) -> Option<Value> {
