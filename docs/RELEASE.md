@@ -27,7 +27,7 @@ GitHub Actions 워크플로 두 개의 동작과 배포 절차입니다. 결정 
 
 ### 배포하는 순서
 
-1. 버전을 올립니다. `Cargo.toml`의 `[workspace.package] version`과 `extension/package.json`의 `version`을 같은 값(예: `0.1.0`)으로 바꾸고, `cargo build`로 `Cargo.lock`을 갱신해 커밋합니다. RN Fork(`rn-fork/Cargo.toml`)는 원본을 따르는 자체 버전이라 바꾸지 않습니다.
+1. 버전을 올립니다. `Cargo.toml`의 `[workspace.package] version`과 `extension/package.json`의 `version`을 같은 값(예: `0.1.0`)으로 바꾸고, 루트와 `rn-fork` 두 곳에서 `cargo update -w`(RN Fork는 `cargo update -p telos-schema`)로 `Cargo.lock`을 갱신해 함께 커밋합니다. RN Fork는 경로 의존성으로 `telos-schema`를 쓰므로 `rn-fork/Cargo.lock`도 바뀝니다(빠뜨리면 CI의 `--locked`가 실패). RN Fork 자체 버전(`rn-fork/Cargo.toml`)은 원본을 따르므로 바꾸지 않습니다.
 2. 커밋을 `master`에 push하고 CI가 통과하는지 봅니다.
 3. 태그를 만들어 push합니다.
 

@@ -44,10 +44,10 @@ jobs:
       - name: clippy
         run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - name: test
-        run: cargo test --workspace --locked
+        run: cargo test --workspace --locked --no-fail-fast
       - name: RN Fork test
         working-directory: rn-fork
-        run: cargo test --locked
+        run: cargo test --locked --no-fail-fast
 
   extension:
     name: Extension (${{ matrix.os }})

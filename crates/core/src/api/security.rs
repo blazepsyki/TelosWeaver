@@ -193,7 +193,8 @@ pub(super) mod platform {
         }
         Ok(result)
     }
-    fn current_sid() -> io::Result<String> {
+    /// 프로세스 토큰의 SID 하나(`TokenUser`의 사용자, `TokenOwner`의 기본 소유자). 두 구조체 모두 첫 필드가 SID 포인터입니다.
+    fn token_sid(class: TOKEN_INFORMATION_CLASS) -> io::Result<String> {
         let mut raw = ptr::null_mut();
         if unsafe { OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut raw) } == 0 {
             return Err(io::Error::last_os_error());
@@ -201,13 +202,7 @@ pub(super) mod platform {
         let handle = unsafe { OwnedHandle::from_raw_handle(raw) };
         let mut size = 0;
         unsafe {
-            GetTokenInformation(
-                handle.as_raw_handle(),
-                TokenUser,
-                ptr::null_mut(),
-                0,
-                &mut size,
-            );
+            GetTokenInformation(handle.as_raw_handle(), class, ptr::null_mut(), 0, &mut size);
         }
         if size == 0 {
             return Err(io::Error::last_os_error());
@@ -216,7 +211,7 @@ pub(super) mod platform {
         if unsafe {
             GetTokenInformation(
                 handle.as_raw_handle(),
-                TokenUser,
+                class,
                 buffer.as_mut_ptr().cast(),
                 size,
                 &mut size,
@@ -225,7 +220,10 @@ pub(super) mod platform {
         {
             return Err(io::Error::last_os_error());
         }
-        unsafe { sid_string((*(buffer.as_ptr().cast::<TOKEN_USER>())).User.Sid) }
+        unsafe { sid_string(*buffer.as_ptr().cast::<PSID>()) }
+    }
+    fn current_sid() -> io::Result<String> {
+        token_sid(TokenUser)
     }
     pub struct Descriptor(PSECURITY_DESCRIPTOR);
     impl Drop for Descriptor {
@@ -292,7 +290,10 @@ pub(super) mod platform {
         unsafe {
             LocalFree(security);
         }
-        if owner_id? != current_sid()? {
+        // 관리자 권한으로 실행하면 새 파일의 소유자가 사용자 대신 토큰의 기본 소유자(Administrators)가 됩니다.
+        // 그 경우도 이 프로세스가 만든 항목이므로 받아들이고, 다른 사용자가 미리 만든 항목은 거부합니다.
+        let owner_id = owner_id?;
+        if owner_id != current_sid()? && owner_id != token_sid(TokenOwner)? {
             return Err(io::Error::other("state entry has a different owner"));
         }
         let descriptor = Descriptor::user_only(directory)?;
